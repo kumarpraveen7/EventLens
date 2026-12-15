@@ -36,10 +36,10 @@ class EvaluationRunnerTest {
         });
 
         assertThat(report.macroRecall())
-                .as("macro-averaged recall across all 19 failure modes")
+                .as("macro-averaged recall across all 20 failure modes")
                 .isGreaterThan(0.85);
         assertThat(report.macroPrecision())
-                .as("macro-averaged precision across all 19 failure modes")
+                .as("macro-averaged precision across all 20 failure modes")
                 .isGreaterThan(0.85);
     }
 }

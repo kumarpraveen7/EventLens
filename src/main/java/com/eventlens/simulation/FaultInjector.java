@@ -288,7 +288,7 @@ public final class FaultInjector {
                 streamId, anchor.roomId(), anchor.participantId(), GameEventType.CLIENT_MODERATOR_SNAPSHOT,
                 EventSource.ANDROID_CLIENT, EventChannel.MOBILE_STATE, ParticipantRole.PARTICIPANT,
                 EventStage.CLIENT_CREATED, eventId, anchor.sequence(), anchor.gameId(), anchor.participantId(),
-                anchor.turnId(), anchor.roundNumber(), anchor.screen(), anchor.occurredAt().plusMillis(500),
+                anchor.turnId(), anchor.roundNumber(), anchor.screen(), anchor.occurredAt(),
                 Map.of("moderatorTurnId", "stale-turn-reference")
         );
         List<GameEventRequest> mutated = new ArrayList<>(events);
@@ -312,7 +312,7 @@ public final class FaultInjector {
                 streamId, anchor.roomId(), anchor.participantId(), GameEventType.APP_FOREGROUNDED,
                 EventSource.ANDROID_CLIENT, EventChannel.MOBILE_STATE, ParticipantRole.PARTICIPANT,
                 EventStage.CLIENT_CREATED, eventId, anchor.sequence(), anchor.gameId(), anchor.participantId(),
-                anchor.turnId(), anchor.roundNumber(), "LOBBY", anchor.occurredAt().plusMillis(500), Map.of()
+                anchor.turnId(), anchor.roundNumber(), "LOBBY", anchor.occurredAt(), Map.of()
         );
         List<GameEventRequest> mutated = new ArrayList<>(events);
         mutated.add(anchorIdx + 1, probe);
@@ -336,7 +336,7 @@ public final class FaultInjector {
                 EventSource.BACKEND_MODERATOR, EventChannel.GAME_BACKEND, ParticipantRole.MODERATOR,
                 EventStage.CLIENT_CREATED, eventId, anchor.sequence(), anchor.gameId(), null, null,
                 anchor.roundNumber() == null ? null : anchor.roundNumber() + 1,
-                "GAMEPLAY", anchor.occurredAt().plusMillis(200), Map.of()
+                "GAMEPLAY", anchor.occurredAt(), Map.of()
         );
         List<GameEventRequest> mutated = new ArrayList<>(events);
         mutated.add(anchorIdx + 1, probe);
@@ -359,7 +359,7 @@ public final class FaultInjector {
                 streamId, anchor.roomId(), "player", GameEventType.AUDIO_STARTED,
                 EventSource.IVS_STAGE, EventChannel.IVS_STAGE, ParticipantRole.PARTICIPANT,
                 EventStage.CLIENT_CREATED, eventId, anchor.sequence(), anchor.gameId(), null, null,
-                anchor.roundNumber(), "ENDED", anchor.occurredAt().plusMillis(800), Map.of()
+                anchor.roundNumber(), "ENDED", anchor.occurredAt(), Map.of()
         );
         List<GameEventRequest> mutated = new ArrayList<>(events);
         mutated.add(anchorIdx + 1, probe);
@@ -385,7 +385,7 @@ public final class FaultInjector {
                 streamId, later.roomId(), "viewer-drift", GameEventType.CHAT_MESSAGE,
                 EventSource.IVS_CHAT, EventChannel.IVS_CHAT, ParticipantRole.VIEWER,
                 EventStage.CLIENT_CREATED, eventId, earlier.sequence(), later.gameId(), "viewer-drift",
-                later.turnId(), later.roundNumber(), later.screen(), later.occurredAt().plusMillis(50), Map.of()
+                later.turnId(), later.roundNumber(), later.screen(), later.occurredAt(), Map.of()
         );
         List<GameEventRequest> mutated = new ArrayList<>(events);
         mutated.add(insertAfter + 1, probe);
@@ -408,7 +408,7 @@ public final class FaultInjector {
                 streamId, anchor.roomId(), "guest-intruder", GameEventType.BUZZ_IN,
                 EventSource.CUSTOM_WEBSOCKET, EventChannel.CUSTOM_WEBSOCKET, ParticipantRole.GUEST,
                 EventStage.CLIENT_CREATED, eventId, anchor.sequence(), anchor.gameId(), "guest-intruder",
-                anchor.turnId(), anchor.roundNumber(), anchor.screen(), anchor.occurredAt().plusMillis(300), Map.of()
+                anchor.turnId(), anchor.roundNumber(), anchor.screen(), anchor.occurredAt(), Map.of()
         );
         List<GameEventRequest> mutated = new ArrayList<>(events);
         mutated.add(anchorIdx + 1, probe);

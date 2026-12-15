@@ -25,6 +25,7 @@ import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -309,29 +310,36 @@ public class EventDropDetector {
 
             if (event.type() == GameEventType.RESULT_WAIT_TIMEOUT) {
                 findings.add(finding(event, receivedAt, DropClassification.MISSING_BACKEND_RESPONSE, EventSeverity.CRITICAL,
-                        Collections.emptyList(), "Client is still waiting for the backend result/evaluation event.", suggestions));
+                        Collections.emptyList(), "Client is still waiting for the backend result/evaluation event.", suggestions,
+                        details("unresolvedTurnIds", event.turnId() == null ? null : List.of(event.turnId()))));
             }
 
             if ((event.type() == GameEventType.TURN_STARTED || event.type() == GameEventType.TURN_ASSIGNED)
                     && hasUnresolvedEvaluationFromAnotherTurn(event)) {
                 findings.add(finding(event, receivedAt, DropClassification.MISSING_BACKEND_RESPONSE, EventSeverity.CRITICAL,
-                        Collections.emptyList(), "A new turn started while a previous answer evaluation was unresolved.", suggestions));
+                        Collections.emptyList(), "A new turn started while a previous answer evaluation was unresolved.", suggestions,
+                        details("unresolvedTurnIds", unresolvedTurnIdsOtherThan(event.turnId()))));
             }
 
             if (isResultEvent(event) && staleTurnResult(event)) {
                 findings.add(finding(event, receivedAt, DropClassification.STALE_TURN_RESULT, EventSeverity.CRITICAL,
-                        Collections.emptyList(), "Result does not match the backend moderator's active turn or participant.", suggestions));
+                        Collections.emptyList(), "Result does not match the backend moderator's active turn or participant.", suggestions,
+                        details("reportedTurnId", event.turnId(), "activeTurnId", activeTurnId,
+                                "reportedParticipantId", event.participantId(), "activeParticipantId", activeParticipantId)));
             }
 
             if (event.type() == GameEventType.CLIENT_MODERATOR_SNAPSHOT && moderatorDrift(event)) {
                 findings.add(finding(event, receivedAt, DropClassification.MODERATOR_STATE_DRIFT, EventSeverity.WARNING,
-                        Collections.emptyList(), "Client-side moderator state differs from backend moderator state.", suggestions));
+                        Collections.emptyList(), "Client-side moderator state differs from backend moderator state.", suggestions,
+                        details("clientTurnId", payloadString(event, "moderatorTurnId"), "backendTurnId", activeTurnId,
+                                "clientScreen", payloadString(event, "moderatorScreen"), "backendScreen", canonicalScreen)));
             }
 
             if ((event.type() == GameEventType.SCREEN_SNAPSHOT || event.type() == GameEventType.APP_FOREGROUNDED)
                     && screenDrift(event.screen())) {
                 findings.add(finding(event, receivedAt, DropClassification.STALE_CLIENT_SCREEN, EventSeverity.WARNING,
-                        Collections.emptyList(), "Client is showing " + event.screen() + " while backend phase is " + canonicalScreen + ".", suggestions));
+                        Collections.emptyList(), "Client is showing " + event.screen() + " while backend phase is " + canonicalScreen + ".", suggestions,
+                        details("clientScreen", event.screen(), "backendScreen", canonicalScreen)));
             }
 
             if ((event.type() == GameEventType.AUDIO_STARTED || event.type() == GameEventType.PARTICIPANT_PUBLISHED)
@@ -364,8 +372,14 @@ public class EventDropDetector {
          * arrived ahead of its TURN_STARTED (a reorder), that is not a missing backend response.
          */
         private boolean hasUnresolvedEvaluationFromAnotherTurn(GameEventRequest event) {
+            return !unresolvedTurnIdsOtherThan(event.turnId()).isEmpty();
+        }
+
+        private List<String> unresolvedTurnIdsOtherThan(String turnId) {
             return pendingEvaluations.keySet().stream()
-                    .anyMatch(pendingTurnId -> event.turnId() == null || !pendingTurnId.equals(event.turnId()));
+                    .filter(pendingTurnId -> turnId == null || !pendingTurnId.equals(turnId))
+                    .sorted()
+                    .toList();
         }
 
         private boolean isGuestTryingToPlay(GameEventRequest event) {
@@ -478,6 +492,19 @@ public class EventDropDetector {
                 String reason,
                 SuggestionCatalog suggestions
         ) {
+            return finding(event, detectedAt, classification, severity, missingSequences, reason, suggestions, Map.of());
+        }
+
+        private EventFinding finding(
+                GameEventRequest event,
+                Instant detectedAt,
+                DropClassification classification,
+                EventSeverity severity,
+                List<Long> missingSequences,
+                String reason,
+                SuggestionCatalog suggestions,
+                Map<String, Object> details
+        ) {
             return new EventFinding(
                     classification,
                     severity,
@@ -487,8 +514,20 @@ public class EventDropDetector {
                     missingSequences,
                     reason,
                     suggestions.suggestionFor(classification),
-                    detectedAt
+                    detectedAt,
+                    details
             );
+        }
+
+        /** Builds a details map, skipping null values (Map.of rejects them). */
+        private static Map<String, Object> details(Object... keysAndValues) {
+            Map<String, Object> details = new LinkedHashMap<>();
+            for (int i = 0; i + 1 < keysAndValues.length; i += 2) {
+                if (keysAndValues[i + 1] != null) {
+                    details.put((String) keysAndValues[i], keysAndValues[i + 1]);
+                }
+            }
+            return Collections.unmodifiableMap(details);
         }
 
         private List<Long> missingSequences(long startInclusive, long endInclusive) {

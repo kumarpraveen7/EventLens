@@ -161,6 +161,11 @@ class EventDropDetectorTest {
         assertThat(findings)
                 .extracting(EventFinding::classification)
                 .contains(DropClassification.MISSING_BACKEND_RESPONSE);
+        EventFinding missing = findings.stream()
+                .filter(f -> f.classification() == DropClassification.MISSING_BACKEND_RESPONSE)
+                .findFirst()
+                .orElseThrow();
+        assertThat(missing.details().get("unresolvedTurnIds")).isEqualTo(List.of("turn-1"));
     }
 
     @Test

@@ -173,7 +173,7 @@ EventBridge-to-SQS drops, Lambda throttling, server processing drops, and ACK de
 ## Evaluation
 
 A fault-injection harness (`com.eventlens.simulation`) generates simulated game rooms, injects one
-of the 19 failure modes into each, and scores the detector against the ground truth. Over 2,000
+of the 20 failure modes into each, and scores the detector against the ground truth. Over 2,000
 sessions the detector catches every injected fault (recall 1.000). Most false alarms come from a
 single cause: a reordered event is first reported as a sequence gap.
 
@@ -187,8 +187,26 @@ the same result.
 See [docs/evaluation.md](docs/evaluation.md) for the method, full results, the defect the evaluation
 found, and threats to validity. `mvn test` regenerates every number.
 
+## Recovery
+
+Each finding maps to a repair (`RecoveryPlanner`, exposed at
+`GET /api/streams/{streamId}/recovery-plan`): replay the missing events, re-run a missing
+evaluation, push the authoritative room state, stop leaked media, and so on. Replaying the
+simulated sessions into a model of a player's app:
+
+| Across 1,169 player-visible faults | No recovery | Snapshot resync | Targeted (EventLens) |
+|---|---|---|---|
+| Player ends up seeing the right game | 79% | 93% | **100%** |
+| Time seeing wrong state, per session | 20.7 s | 7.3 s | **1.1 s** |
+| Recovery messages per session | — | 2.1 | **0.8** |
+
+Resyncing state on every finding cannot fix a backend that never scored an answer; only re-running
+the evaluation does. See [docs/recovery.md](docs/recovery.md).
+
 ## Next project steps
 
+- Detect missing results with a timeout on submitted answers, instead of waiting for the next turn.
+- An LLM diagnosis layer that explains findings and correlates them into incidents, scored against the simulator's ground truth.
 - Measure real reorder delays and replace the assumed distribution; try an adaptive reorder window.
 - Evaluate compound faults (a reconnect storm produces gaps, duplicates and reorders together).
 - Add ACK timeout detection for critical events.

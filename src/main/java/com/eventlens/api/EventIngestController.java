@@ -5,6 +5,8 @@ import com.eventlens.model.EventFinding;
 import com.eventlens.model.GameEventRequest;
 import com.eventlens.model.IngestResponse;
 import com.eventlens.model.StreamAnalysis;
+import com.eventlens.recovery.RecoveryAction;
+import com.eventlens.recovery.RecoveryPlanner;
 import jakarta.validation.Valid;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -22,9 +24,11 @@ import java.util.List;
 @RequestMapping("/api")
 public class EventIngestController {
     private final EventDropDetector detector;
+    private final RecoveryPlanner recoveryPlanner;
 
-    public EventIngestController(EventDropDetector detector) {
+    public EventIngestController(EventDropDetector detector, RecoveryPlanner recoveryPlanner) {
         this.detector = detector;
+        this.recoveryPlanner = recoveryPlanner;
     }
 
     @PostMapping("/events")
@@ -51,5 +55,11 @@ public class EventIngestController {
     @GetMapping("/streams/{streamId}/analysis")
     public StreamAnalysis streamAnalysis(@PathVariable String streamId) {
         return detector.analysisFor(streamId);
+    }
+
+    /** The repair each of the stream's recent findings calls for, most recent first. */
+    @GetMapping("/streams/{streamId}/recovery-plan")
+    public List<RecoveryAction> recoveryPlan(@PathVariable String streamId) {
+        return recoveryPlanner.planFor(detector.analysisFor(streamId).recentFindings());
     }
 }

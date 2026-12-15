@@ -23,7 +23,7 @@ via `lastSequence`, chat ordering via `lastChatSequence`).
 
 ### Fault injection
 
-`FaultInjector` introduces **exactly one** fault into each session, chosen uniformly from the 19
+`FaultInjector` introduces **exactly one** fault into each session, chosen uniformly from the 20
 failure modes in `DropClassification` (all except `HEALTHY`), and records the ground truth: which
 classification the detector should raise, which event should reveal it, and when the fault
 effectively happened. One fault per session keeps each failure mode's precision and recall
@@ -94,6 +94,12 @@ All counts are per session, so true and false positives share a unit:
 | GUEST_PARTICIPATION_BYPASS | 94 | 1.000 | 1.000 | 50 ms |
 
 Macro-averaged: precision 0.965, recall 1.000, F1 0.978.
+
+On fault-free traffic the detector raises nothing: 200 sessions with no injected fault produce zero
+findings (`RecoverySimulationTest`).
+
+What happens *after* detection — whether players end up seeing the right game — is evaluated in
+[recovery.md](recovery.md).
 
 **Read the recall column with §5 in mind.** Recall of 1.000 shows the detector's rules do what they
 were written to do on the faults the injector produces. It does not show they catch failures in

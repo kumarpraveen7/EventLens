@@ -137,10 +137,15 @@ public final class GameSessionGenerator {
         eventCounter[0]++;
         long seq = type == GameEventType.CHAT_MESSAGE ? ++chatSeq[0] : ++gameplaySeq[0];
         clock[0] = clock[0].plusMillis(200 + rng.nextInt(3000));
+        // Score updates carry points so a duplicated or missing update visibly changes the score.
+        // Derived from the event counter rather than drawn from rng, so adding it changed no session.
+        Map<String, Object> payload = type == GameEventType.SCORE_UPDATED
+                ? Map.of("points", 1 + (int) (eventCounter[0] * 7 % 10))
+                : Map.of();
         return new GameEventRequest(
                 streamId, roomId, producerId, type, source, channel, role, stage,
                 "evt-" + streamId + "-" + eventCounter[0], seq, gameId, participantId, turnId,
-                roundNumber, screen, clock[0], Map.of()
+                roundNumber, screen, clock[0], payload
         );
     }
 }
