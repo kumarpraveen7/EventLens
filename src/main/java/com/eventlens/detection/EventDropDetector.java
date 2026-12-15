@@ -24,9 +24,11 @@ import java.util.Deque;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 
 @Service
@@ -41,7 +43,7 @@ public class EventDropDetector {
         this(properties, suggestions, Clock.systemUTC());
     }
 
-    EventDropDetector(EventLensProperties properties, SuggestionCatalog suggestions, Clock clock) {
+    public EventDropDetector(EventLensProperties properties, SuggestionCatalog suggestions, Clock clock) {
         this.properties = properties;
         this.suggestions = suggestions;
         this.clock = clock;
@@ -50,8 +52,30 @@ public class EventDropDetector {
     public List<EventFinding> ingest(GameEventRequest event) {
         StreamState state = streams.computeIfAbsent(event.streamId(), ignored -> new StreamState(properties.maxEventsPerStream()));
         synchronized (state) {
-            return state.record(event, Instant.now(clock), properties.lateEventThresholdMs(), suggestions);
+            return state.record(event, Instant.now(clock), properties.lateEventThresholdMs(),
+                    properties.reorderWindowMs(), suggestions);
         }
+    }
+
+    /**
+     * Declares every suspected gap whose reorder window has expired, across all streams.
+     * Each stream also does this on every ingest, but a gap at the tail of a stream (no later event
+     * ever arrives) needs this periodic sweep — see {@link PendingGapSweeper}. Findings are stamped
+     * with the window deadline, i.e. the moment the gap became declarable; with a sweep interval S
+     * the finding is emitted at most S later than that.
+     */
+    public List<EventFinding> expirePendingGaps() {
+        return expirePendingGaps(Instant.now(clock));
+    }
+
+    public List<EventFinding> expirePendingGaps(Instant now) {
+        List<EventFinding> declared = new ArrayList<>();
+        for (StreamState state : streams.values()) {
+            synchronized (state) {
+                declared.addAll(state.expireGaps(now, suggestions));
+            }
+        }
+        return declared;
     }
 
     public StreamAnalysis analysisFor(String streamId) {
@@ -79,6 +103,7 @@ public class EventDropDetector {
         private final Map<String, EnumSet<EventStage>> eventStages = new ConcurrentHashMap<>();
         private final Map<String, PendingEvaluation> pendingEvaluations = new HashMap<>();
         private final Deque<EventFinding> recentFindings = new ArrayDeque<>();
+        private final List<PendingGap> pendingGaps = new ArrayList<>();
         private long lastSequence;
         private long lastChatSequence;
         private long totalEventsSeen;
@@ -103,8 +128,12 @@ public class EventDropDetector {
                 GameEventRequest event,
                 Instant receivedAt,
                 long lateThresholdMs,
+                long reorderWindowMs,
                 SuggestionCatalog suggestions
         ) {
+            // Gaps whose window expired before this event arrived are declared first, so an event
+            // arriving after its gap was already declared is reported as out of order, not as a heal.
+            List<EventFinding> expired = expireGaps(receivedAt, suggestions);
             totalEventsSeen++;
             List<EventFinding> findings = new ArrayList<>();
 
@@ -125,13 +154,21 @@ public class EventDropDetector {
                             Collections.emptyList(), "Sequence number was already applied for this stream.", suggestions));
                 } else if (event.sequence() < lastSequence) {
                     outOfOrderEvents++;
+                    boolean filledPendingGap = fillPendingGap(event.sequence());
                     findings.add(finding(event, receivedAt, DropClassification.OUT_OF_ORDER_EVENT, EventSeverity.WARNING,
-                            Collections.emptyList(), "Sequence arrived after a newer event was already seen.", suggestions));
+                            Collections.emptyList(), filledPendingGap
+                                    ? "Sequence arrived after a newer event, within the reorder window; no gap declared."
+                                    : "Sequence arrived after a newer event was already seen.", suggestions));
                 } else if (lastSequence > 0 && event.sequence() > lastSequence + 1) {
                     List<Long> missing = missingSequences(lastSequence + 1, event.sequence() - 1);
-                    missingEventCount += missing.size();
-                    findings.add(finding(event, receivedAt, DropClassification.SEQUENCE_GAP, EventSeverity.CRITICAL,
-                            missing, "Expected sequence " + (lastSequence + 1) + " but received " + event.sequence() + ".", suggestions));
+                    if (reorderWindowMs <= 0) {
+                        missingEventCount += missing.size();
+                        findings.add(finding(event, receivedAt, DropClassification.SEQUENCE_GAP, EventSeverity.CRITICAL,
+                                missing, "Expected sequence " + (lastSequence + 1) + " but received " + event.sequence() + ".", suggestions));
+                    } else {
+                        pendingGaps.add(new PendingGap(event, lastSequence + 1, new TreeSet<>(missing),
+                                receivedAt.plusMillis(reorderWindowMs)));
+                    }
                 }
             }
 
@@ -149,7 +186,52 @@ public class EventDropDetector {
             lifecycleFinding(event, receivedAt, suggestions).ifPresent(findings::add);
             findings.addAll(gameplayFindings(event, receivedAt, suggestions));
             findings.forEach(this::remember);
-            return findings;
+            if (expired.isEmpty()) {
+                return findings;
+            }
+            List<EventFinding> all = new ArrayList<>(expired);
+            all.addAll(findings);
+            return all;
+        }
+
+        /** Removes an arriving sequence from any pending gap; drops gaps that are now complete. */
+        private boolean fillPendingGap(long sequence) {
+            boolean filled = false;
+            Iterator<PendingGap> it = pendingGaps.iterator();
+            while (it.hasNext()) {
+                PendingGap gap = it.next();
+                if (gap.stillMissing().remove(sequence)) {
+                    filled = true;
+                    if (gap.stillMissing().isEmpty()) {
+                        it.remove();
+                    }
+                }
+            }
+            return filled;
+        }
+
+        private List<EventFinding> expireGaps(Instant now, SuggestionCatalog suggestions) {
+            if (pendingGaps.isEmpty()) {
+                return List.of();
+            }
+            List<EventFinding> declared = new ArrayList<>();
+            Iterator<PendingGap> it = pendingGaps.iterator();
+            while (it.hasNext()) {
+                PendingGap gap = it.next();
+                if (gap.deadline().isAfter(now)) {
+                    continue;
+                }
+                it.remove();
+                List<Long> missing = List.copyOf(gap.stillMissing());
+                missingEventCount += missing.size();
+                EventFinding declaredGap = finding(gap.revealedBy(), gap.deadline(), DropClassification.SEQUENCE_GAP,
+                        EventSeverity.CRITICAL, missing,
+                        "Expected sequence " + gap.expectedSequence() + " but received " + gap.revealedBy().sequence()
+                                + "; " + missing + " still missing when the reorder window closed.", suggestions);
+                remember(declaredGap);
+                declared.add(declaredGap);
+            }
+            return declared;
         }
 
         private StreamAnalysis analysis(String streamId) {
@@ -231,7 +313,7 @@ public class EventDropDetector {
             }
 
             if ((event.type() == GameEventType.TURN_STARTED || event.type() == GameEventType.TURN_ASSIGNED)
-                    && !pendingEvaluations.isEmpty()) {
+                    && hasUnresolvedEvaluationFromAnotherTurn(event)) {
                 findings.add(finding(event, receivedAt, DropClassification.MISSING_BACKEND_RESPONSE, EventSeverity.CRITICAL,
                         Collections.emptyList(), "A new turn started while a previous answer evaluation was unresolved.", suggestions));
             }
@@ -274,6 +356,16 @@ public class EventDropDetector {
             gameplayAnomalies += findings.size();
             updateGameplayState(event, receivedAt);
             return findings;
+        }
+
+        /**
+         * A pending evaluation only means "the previous answer was never resolved" if it belongs to
+         * a different turn than the one now starting. If the starting turn's own transcript simply
+         * arrived ahead of its TURN_STARTED (a reorder), that is not a missing backend response.
+         */
+        private boolean hasUnresolvedEvaluationFromAnotherTurn(GameEventRequest event) {
+            return pendingEvaluations.keySet().stream()
+                    .anyMatch(pendingTurnId -> event.turnId() == null || !pendingTurnId.equals(event.turnId()));
         }
 
         private boolean isGuestTryingToPlay(GameEventRequest event) {
@@ -408,6 +500,10 @@ public class EventDropDetector {
         }
 
         private record PendingEvaluation(String eventId, String turnId, Instant submittedAt) {
+        }
+
+        /** A suspected gap waiting out the reorder window before being declared a SEQUENCE_GAP. */
+        private record PendingGap(GameEventRequest revealedBy, long expectedSequence, Set<Long> stillMissing, Instant deadline) {
         }
     }
 }

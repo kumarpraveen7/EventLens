@@ -23,7 +23,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class EventDropDetectorTest {
     private final Instant now = Instant.parse("2026-06-13T05:00:00Z");
     private final EventDropDetector detector = new EventDropDetector(
-            new EventLensProperties(1000, 50),
+            new EventLensProperties(1000, 50, 0),
             new SuggestionCatalog(),
             Clock.fixed(now, ZoneOffset.UTC)
     );
@@ -148,6 +148,82 @@ class EventDropDetectorTest {
         assertThat(findings)
                 .extracting(EventFinding::classification)
                 .contains(DropClassification.STALE_CLIENT_SCREEN);
+    }
+
+    @Test
+    void newTurnWhilePreviousAnswerIsUnresolvedIsAMissingBackendResponse() {
+        detector.ingest(event("t1-answer", GameEventType.ANSWER_SUBMITTED, 1, now, EventStage.SERVER_PROCESSED,
+                ParticipantRole.PARTICIPANT, "player-a", "turn-1", "GAMEPLAY"));
+
+        List<EventFinding> findings = detector.ingest(event("t2-start", GameEventType.TURN_STARTED, 2, now,
+                EventStage.SERVER_PROCESSED, ParticipantRole.PARTICIPANT, "player-b", "turn-2", "GAMEPLAY"));
+
+        assertThat(findings)
+                .extracting(EventFinding::classification)
+                .contains(DropClassification.MISSING_BACKEND_RESPONSE);
+    }
+
+    @Test
+    void ownTurnTranscriptArrivingBeforeTurnStartIsNotAMissingBackendResponse() {
+        // Found by the fault-injection evaluation: a reordered transcript chunk for the turn that is
+        // about to start used to be mistaken for an unresolved answer from a previous turn.
+        detector.ingest(event("t2-chunk", GameEventType.TRANSCRIPT_CHUNK, 1, now, EventStage.SERVER_PROCESSED,
+                ParticipantRole.PARTICIPANT, "player-a", "turn-2", "GAMEPLAY"));
+
+        List<EventFinding> findings = detector.ingest(event("t2-start", GameEventType.TURN_STARTED, 2, now,
+                EventStage.SERVER_PROCESSED, ParticipantRole.PARTICIPANT, "player-a", "turn-2", "GAMEPLAY"));
+
+        assertThat(findings)
+                .extracting(EventFinding::classification)
+                .doesNotContain(DropClassification.MISSING_BACKEND_RESPONSE);
+    }
+
+    @Test
+    void reorderWindowAbsorbsAGapThatFillsInTime() {
+        EventDropDetector windowed = windowedDetector(500);
+        windowed.ingest(event("evt-1", 1, now));
+
+        assertThat(windowed.ingest(event("evt-3", 3, now))).hasSize(0);
+        assertThat(windowed.ingest(event("evt-2", 2, now)))
+                .extracting(EventFinding::classification)
+                .containsExactly(DropClassification.OUT_OF_ORDER_EVENT);
+        assertThat(windowed.expirePendingGaps(now.plusSeconds(10))).hasSize(0);
+    }
+
+    @Test
+    void reorderWindowDeclaresTheGapAtTheDeadline() {
+        EventDropDetector windowed = windowedDetector(500);
+        windowed.ingest(event("evt-1", 1, now));
+        windowed.ingest(event("evt-3", 3, now));
+
+        assertThat(windowed.expirePendingGaps(now.plusMillis(499))).hasSize(0);
+        List<EventFinding> declared = windowed.expirePendingGaps(now.plusMillis(500));
+
+        assertThat(declared).extracting(EventFinding::classification).containsExactly(DropClassification.SEQUENCE_GAP);
+        assertThat(declared.get(0).missingSequences()).containsExactly(2L);
+        assertThat(declared.get(0).detectedAt()).isEqualTo(now.plusMillis(500));
+        assertThat(windowed.analysisFor("room-42:player-a").missingEventCount()).isEqualTo(1);
+    }
+
+    @Test
+    void eventArrivingAfterTheWindowClosedIsReportedAsGapThenOutOfOrder() {
+        EventDropDetector windowed = windowedDetector(500);
+        windowed.ingest(event("evt-1", 1, now));
+        windowed.ingest(event("evt-3", 3, now));
+        windowed.expirePendingGaps(now.plusMillis(600));
+
+        assertThat(windowed.ingest(event("evt-2", 2, now)))
+                .extracting(EventFinding::classification)
+                .containsExactly(DropClassification.OUT_OF_ORDER_EVENT);
+        assertThat(windowed.analysisFor("room-42:player-a").missingEventCount()).isEqualTo(1);
+    }
+
+    private EventDropDetector windowedDetector(long reorderWindowMs) {
+        return new EventDropDetector(
+                new EventLensProperties(1000, 50, reorderWindowMs),
+                new SuggestionCatalog(),
+                Clock.fixed(now, ZoneOffset.UTC)
+        );
     }
 
     private GameEventRequest event(String eventId, long sequence, Instant occurredAt) {

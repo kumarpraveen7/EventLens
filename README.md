@@ -170,10 +170,28 @@ EventBridge-to-SQS drops, Lambda throttling, server processing drops, and ACK de
 | SQS event waits too long for Lambda | `LAMBDA_THROTTLE_OR_SQS_BACKLOG` |
 | Failed event lands in DLQ | `DLQ_RECOVERY_REQUIRED` |
 
+## Evaluation
+
+A fault-injection harness (`com.eventlens.simulation`) generates simulated game rooms, injects one
+of the 19 failure modes into each, and scores the detector against the ground truth. Over 2,000
+sessions the detector catches every injected fault (recall 1.000). Most false alarms come from a
+single cause: a reordered event is first reported as a sequence gap.
+
+An optional reorder window (`eventlens.reorder-window-ms`) trades detection delay for precision. On
+a simulated medium network, a 1.5 s window raises sequence-gap precision from 0.51 to 0.96 with no
+loss of recall. Across network conditions, a window near the 95th percentile of reorder delay gives
+the same result.
+
+![Reorder window trade-off](docs/figures/reorder-window-tradeoff.png)
+
+See [docs/evaluation.md](docs/evaluation.md) for the method, full results, the defect the evaluation
+found, and threats to validity. `mvn test` regenerates every number.
+
 ## Next project steps
 
+- Measure real reorder delays and replace the assumed distribution; try an adaptive reorder window.
+- Evaluate compound faults (a reconnect storm produces gaps, duplicates and reorders together).
 - Add ACK timeout detection for critical events.
-- Add a simulated IVS/EventBridge/SQS/Lambda producer that randomly drops events.
 - Store events and findings in Postgres.
 - Move stream state from memory to Redis for multi-instance deployment.
 - Publish Micrometer metrics for dashboards.

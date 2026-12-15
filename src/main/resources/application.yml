@@ -10,3 +10,8 @@ management:
 eventlens:
   late-event-threshold-ms: 2500
   max-events-per-stream: 500
+  # 0 = declare a sequence gap immediately (original behaviour). See docs/evaluation.md for the
+  # precision vs. detection-latency trade-off measured for other values.
+  reorder-window-ms: 0
+  # How often pending gaps are checked against their reorder-window deadline.
+  gap-sweep-interval-ms: 100
