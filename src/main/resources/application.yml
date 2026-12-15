@@ -15,3 +15,9 @@ eventlens:
   reorder-window-ms: 0
   # How often pending gaps are checked against their reorder-window deadline.
   gap-sweep-interval-ms: 100
+  diagnosis:
+    # Empty = rule-based diagnosis. To diagnose with a language model instead, set a model spec,
+    # e.g. ollama:qwen2.5:7b (local, free) or openai:gpt-4o-mini (needs OPENAI_API_KEY).
+    llm: ""
+    # Diagnoses below this confidence are escalated to a person.
+    escalation-threshold: 0.6

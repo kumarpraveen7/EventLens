@@ -1,6 +1,9 @@
 package com.eventlens.api;
 
 import com.eventlens.detection.EventDropDetector;
+import com.eventlens.diagnosis.Diagnosis;
+import com.eventlens.diagnosis.DiagnosisService;
+import com.eventlens.diagnosis.Incident;
 import com.eventlens.model.EventFinding;
 import com.eventlens.model.GameEventRequest;
 import com.eventlens.model.IngestResponse;
@@ -25,10 +28,13 @@ import java.util.List;
 public class EventIngestController {
     private final EventDropDetector detector;
     private final RecoveryPlanner recoveryPlanner;
+    private final DiagnosisService diagnosisService;
 
-    public EventIngestController(EventDropDetector detector, RecoveryPlanner recoveryPlanner) {
+    public EventIngestController(EventDropDetector detector, RecoveryPlanner recoveryPlanner,
+                                 DiagnosisService diagnosisService) {
         this.detector = detector;
         this.recoveryPlanner = recoveryPlanner;
+        this.diagnosisService = diagnosisService;
     }
 
     @PostMapping("/events")
@@ -61,5 +67,14 @@ public class EventIngestController {
     @GetMapping("/streams/{streamId}/recovery-plan")
     public List<RecoveryAction> recoveryPlan(@PathVariable String streamId) {
         return recoveryPlanner.planFor(detector.analysisFor(streamId).recentFindings());
+    }
+
+    /**
+     * Root cause behind the stream's recent findings, explained, with the findings it relied on
+     * (evidence ids F1, F2, ... index the findings ordered by detection time).
+     */
+    @GetMapping("/streams/{streamId}/diagnosis")
+    public Diagnosis diagnosis(@PathVariable String streamId) {
+        return diagnosisService.diagnose(new Incident(streamId, detector.analysisFor(streamId).recentFindings()));
     }
 }

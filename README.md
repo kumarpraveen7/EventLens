@@ -203,10 +203,25 @@ simulated sessions into a model of a player's app:
 Resyncing state on every finding cannot fix a backend that never scored an answer; only re-running
 the evaluation does. See [docs/recovery.md](docs/recovery.md).
 
+## Diagnosis
+
+`GET /api/streams/{streamId}/diagnosis` names the single root cause behind a room's findings (a
+connection flap, consumer throttling, an evaluator outage, a backgrounded app, a chat flood, or a
+pipeline routing failure), explains it, cites the findings it relied on, and escalates to a person
+when unsure. It is rule-based by default. Setting `eventlens.diagnosis.llm` (for example
+`ollama:qwen2.5:7b`) uses a language model instead, inside guardrails: fixed vocabularies for
+causes and repairs, checked citations, forced escalation below a confidence threshold, and a rule
+fallback. The model is never in the live repair path.
+
+Diagnosers are scored on simulated incidents with hidden root causes, noise, two-cause incidents
+and prompt-injection attempts. The scoring covers accuracy and, more importantly, trust: invented
+evidence, calibration, whether mistakes are escalated, and injection resistance. See
+[docs/diagnosis.md](docs/diagnosis.md).
+
 ## Next project steps
 
 - Detect missing results with a timeout on submitted answers, instead of waiting for the next turn.
-- An LLM diagnosis layer that explains findings and correlates them into incidents, scored against the simulator's ground truth.
+- Human evaluation of diagnosis explanations, using the transcripts the LLM evaluation records.
 - Measure real reorder delays and replace the assumed distribution; try an adaptive reorder window.
 - Evaluate compound faults (a reconnect storm produces gaps, duplicates and reorders together).
 - Add ACK timeout detection for critical events.
