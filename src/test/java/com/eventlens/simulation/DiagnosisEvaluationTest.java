@@ -66,11 +66,14 @@ class DiagnosisEvaluationTest {
         });
 
         StringBuilder transcript = new StringBuilder();
-        DiagnosisReport report = DiagnosisEvaluation.evaluate("stand-in", llm, incidents, transcript);
+        DiagnosisReport report = DiagnosisEvaluation.evaluateVariants(
+                java.util.Map.of("stand-in", llm), incidents, transcript).get(0);
 
         assertThat(report.fallbackRate()).isLessThan(1e-9);
         assertThat(report.inventedEvidenceRate()).isGreaterThan(0.0);
         assertThat((double) transcript.toString().lines().count()).isGreaterThan(39.0);
+        // It answers what the rules would, so the rules' second opinion never disagrees.
+        assertThat(report.escalatedBy(Diagnosis.Check.RULES_DISAGREE)).isLessThan(1e-9);
     }
 
     private static List<String> concat(List<String> ids, String extra) {

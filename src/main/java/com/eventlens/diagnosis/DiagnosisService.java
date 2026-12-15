@@ -3,8 +3,10 @@ package com.eventlens.diagnosis;
 import org.springframework.stereotype.Component;
 
 /**
- * The diagnoser the running app uses: rule-based unless eventlens.diagnosis.llm names a model, in
- * which case the model diagnoses inside the guardrails and the rules are its fallback.
+ * The diagnoser the running app uses: rule-based unless eventlens.diagnosis.llm names a model. With a
+ * model, the prompt carries no text from players' apps ({@link DiagnosisPrompt.Policy#STRUCTURED}),
+ * and an answer is escalated unless its cause has a main symptom among the findings and the
+ * rule-based diagnoser independently agrees. The rules are also the fallback.
  */
 @Component
 public class DiagnosisService {

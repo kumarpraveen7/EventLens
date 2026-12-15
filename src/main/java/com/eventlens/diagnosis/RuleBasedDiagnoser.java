@@ -51,7 +51,8 @@ public final class RuleBasedDiagnoser implements Diagnoser {
         double total = scores.values().stream().mapToDouble(Double::doubleValue).sum();
         if (total == 0) {
             return new Diagnosis(null, 0, "None of these findings matches a known root cause.", List.of(), List.of(),
-                    true, Diagnosis.Source.RULES, 0, 0);
+                    List.of(new Diagnosis.Escalation(Diagnosis.Check.NO_MATCHING_CAUSE, "no catalog cause matches these findings")),
+                    Diagnosis.Source.RULES, 0, 0);
         }
 
         RootCause best = ranked.get(0).getKey();
@@ -62,8 +63,13 @@ public final class RuleBasedDiagnoser implements Diagnoser {
                 evidence.add(Incident.evidenceId(i));
             }
         }
+        List<Diagnosis.Escalation> escalations = confidence < escalationThreshold
+                ? List.of(new Diagnosis.Escalation(Diagnosis.Check.LOW_CONFIDENCE,
+                "confidence %.2f is below %.2f: %s also explains part of the evidence"
+                        .formatted(confidence, escalationThreshold, ranked.get(1).getKey())))
+                : List.of();
         return new Diagnosis(best, confidence, explain(best, ranked, counts, total), evidence, best.actions(),
-                confidence < escalationThreshold, Diagnosis.Source.RULES, 0, 0);
+                escalations, Diagnosis.Source.RULES, 0, 0);
     }
 
     private String explain(RootCause best, List<Map.Entry<RootCause, Double>> ranked,

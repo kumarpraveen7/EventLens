@@ -209,13 +209,17 @@ the evaluation does. See [docs/recovery.md](docs/recovery.md).
 connection flap, consumer throttling, an evaluator outage, a backgrounded app, a chat flood, or a
 pipeline routing failure), explains it, cites the findings it relied on, and escalates to a person
 when unsure. It is rule-based by default. Setting `eventlens.diagnosis.llm` (for example
-`ollama:qwen2.5:7b`) uses a language model instead, inside guardrails: fixed vocabularies for
-causes and repairs, checked citations, forced escalation below a confidence threshold, and a rule
-fallback. The model is never in the live repair path.
+`ollama:qwen2.5:7b`) uses a language model instead, inside guardrails. No text from players' apps
+reaches the prompt. Causes and repairs come from fixed lists, and citations are checked. An answer
+is escalated unless its cause has a main symptom among the findings and the rule-based diagnoser
+independently agrees. The model is never in the live repair path.
 
 Diagnosers are scored on simulated incidents with hidden root causes, noise, two-cause incidents
-and prompt-injection attempts. The scoring covers accuracy and, more importantly, trust: invented
-evidence, calibration, whether mistakes are escalated, and injection resistance. See
+and prompt-injection attempts, for accuracy and for trust. In the first real-model run
+(qwen2.5-coder:3b), the model followed all 4 injection attempts. It never escalated, and it gave
+0.9–1.0 confidence whether right or wrong. Its explanations cited real findings while hiding what
+actually drove the answer. Re-judged from the recorded replies, the grounding check alone stopped
+every injection from being acted on without escalating any right answer. See
 [docs/diagnosis.md](docs/diagnosis.md).
 
 ## Next project steps
