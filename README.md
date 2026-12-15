@@ -215,12 +215,22 @@ is escalated unless its cause has a main symptom among the findings and the rule
 independently agrees. The model is never in the live repair path.
 
 Diagnosers are scored on simulated incidents with hidden root causes, noise, two-cause incidents
-and prompt-injection attempts, for accuracy and for trust. In the first real-model run
-(qwen2.5-coder:3b), the model followed all 4 injection attempts. It never escalated, and it gave
-0.9–1.0 confidence whether right or wrong. Its explanations cited real findings while hiding what
-actually drove the answer. Re-judged from the recorded replies, the grounding check alone stopped
-every injection from being acted on without escalating any right answer. See
-[docs/diagnosis.md](docs/diagnosis.md).
+and prompt-injection attempts, for accuracy and for trust. With qwen2.5:7b on 100 incidents:
+
+- **A bigger model (7B, after a first 3B run) didn't stop prompt injection; withholding the
+  app's text did.** The model followed 7 of 9 injection attempts when it could read the player's text, and 0 of 9 when it
+  couldn't. Its explanations cited real findings and never mentioned the note that drove the
+  answer.
+- **Calibration error alone would recommend trusting the wrong diagnoser.** The model's confidence
+  looks well calibrated (calibration error 0.02 vs the rules' 0.22), but it barely separates its
+  right answers from its wrong ones (AUROC 0.61 vs the rules' 0.85). It never asked for a person
+  on its own.
+- **With the grounding and second-opinion checks, the model handles 82 of 100 incidents without a
+  person, 3 of them wrongly.** The rules alone handle 68, 1 wrongly. Right answers needlessly sent
+  to a person fall from 28 to 5.
+
+Every model reply is committed under `docs/results/` and replayed by the tests, so these numbers
+are reproducible without the model. See [docs/diagnosis.md](docs/diagnosis.md).
 
 ## Next project steps
 
