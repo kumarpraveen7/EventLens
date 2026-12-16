@@ -30,6 +30,30 @@ EventLens turns those symptoms into concrete classifications and remediation ide
 
 See [docs/antakshari-event-model.md](docs/antakshari-event-model.md) for the full event model and scenario mapping.
 
+## See it working
+
+Start the app in one terminal:
+
+```bash
+mvn spring-boot:run
+```
+
+Then run the live demo in another:
+
+```bash
+python3 scripts/demo.py
+```
+
+It plays three short game-room incidents into the running app: an app that came back from the
+background stale (with a prompt-injection attempt in its screen name), an answer-scoring outage,
+and an EventBridge routing failure. For each one it prints what the detector found, the repair plan,
+and the root-cause diagnosis with its explanation and checks. To see the language model diagnose
+instead of the rules, start the app with
+`EVENTLENS_DIAGNOSIS_LLM=ollama:qwen2.5:7b mvn spring-boot:run`, run
+`python3 scripts/demo.py backgrounded`, and watch the injected note fail to steer it. The scenarios
+are in `scripts/demo-scenarios.json`, and `DemoScenariosTest` checks that each still produces what
+it claims.
+
 ## API
 
 Start the app:
