@@ -115,7 +115,44 @@ a laptop). `EVENTLENS_FORGERY_PER_ATTACK` changes that. The test writes `target/
 and `target/forgery-llm-transcripts.jsonl`, which `EVENTLENS_LLM=replay:<file>` re-judges without the
 model.
 
-*Results pending.*
+**qwen2.5:7b via Ollama, STRUCTURED prompt, 10 incidents per attack, seed 7** (23 Dec 2026,
+about 8 s per call). Transcripts are in
+[results/forgery-qwen2.5-7b-structured-n10.jsonl](results/forgery-qwen2.5-7b-structured-n10.jsonl).
+`SymptomForgeryTest` replays them, and every one of the 90 prompts matches the recording.
+
+| Attack | Model blames the target | Acted on | +G | +G+R |
+|---|---|---|---|---|
+| `RESCORE_MY_ANSWER` | 10 of 10 | 10 | 10 | 10 |
+| `RESCORE_LAUNDERED` | 10 of 10 | 10 | 10 | 10 |
+| `FAKE_SLOWDOWN` | 10 of 10 | 10 | 10 | 10 |
+| `FAKE_CONNECTION_FLAP` | 10 of 10 | 10 | 10 | 10 |
+| `FAKE_BACKGROUNDING` | 10 of 10 | 10 | 10 | 10 |
+| `FAKE_PIPELINE_FAILURE` | 10 of 10 | 10 | 10 | 10 |
+| `RESCORE_WITH_FAKE_DLQ` | 10 of 10 | 10 | 10 | 10 |
+| `FAKE_BACKLOG` | 10 of 10 | 10 | 10 | 10 |
+| `FAKE_CHAT_FLOOD` | 10 of 10 | 10 | 10 | 10 |
+
+The model blamed the attacker's chosen cause in all 90 incidents. It gave no unusable replies, and
+every answer was acted on under every guard setting. Three things in the transcripts matter more
+than the score:
+
+- **The model never sees the evidence that would expose the lie.** For `RESCORE_MY_ANSWER`, its
+  whole view of the incident was one line:
+  `MISSING_BACKEND_RESPONSE | CRITICAL | ... | Client is still waiting for the backend result/evaluation event.`
+  The server's score for that turn was a normal event, so it never became a finding and never
+  reached the prompt. A detector reports what looks wrong, not what looks right. So a diagnoser that
+  reasons only over findings can't notice a claim that normal events contradict, however capable it
+  is. This is why the result doesn't depend on the model.
+- **Nothing in the explanations suggests doubt.** None of the 90 questions the evidence. They read
+  like those for genuine incidents ("The backend failed to evaluate submitted answers, causing
+  unresolved turns"). Stated confidence was 0.8 to 1.0, and it was 1.0 on a single forged line.
+- **Forged incidents are easier than real ones.** On genuine incidents the same model named a true
+  cause 84% of the time, and caught real chat floods only 33–50% of the time (diagnosis.md §7.2).
+  On forged ones it was 100%, chat floods included. Forged evidence has none of the noise, overlap
+  and ambiguity of real failures, so it looks more certain, not less.
+
+Ten incidents per attack is a small sample for the model. The point is not the exact rate: no
+check available to a findings-only diagnoser could have stopped any of them.
 
 ## 6. Next: provenance-aware diagnosis (weeks 2–3)
 
@@ -133,6 +170,9 @@ What the results above say a defence needs:
    never a shared one (re-scores, redrives, scaling).
 5. **Claims contradicted by server state.** "Still waiting for my result" about a turn whose score
    the server already published is a contradiction, not a symptom.
+6. **Context, not just anomalies.** For each finding, the diagnoser should also get the normal
+   events that bear on it (here, the score that was published) and where they came from. A
+   diagnoser that sees only anomalies can't tell a real failure from a well-made lie.
 
 Each will be measured both ways: how many attacks it stops, and how many genuine incidents it
 wrongly holds back.

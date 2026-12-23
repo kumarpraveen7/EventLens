@@ -269,6 +269,9 @@ Across nine such attacks, 100 games each:
 - The STRUCTURED prompt found nothing to remove.
 - The live repair carried out the attacker's wanted repair by itself. For example, it re-scored
   their already-scored answer after a single forged event.
+- qwen2.5:7b, given the same incidents with every guard on, blamed the attacker's cause in all 90
+  it saw and was acted on every time. Its input only ever contains the anomalies, so the normal
+  events that would expose the lie (the score the server already published) never reach it.
 
 In one variant, every finding is raised on a genuine server event, so checking who sent the
 triggering event isn't enough. Next is provenance-aware diagnosis. See [docs/forgery.md](docs/forgery.md).

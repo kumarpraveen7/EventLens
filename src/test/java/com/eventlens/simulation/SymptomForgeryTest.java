@@ -1,5 +1,6 @@
 package com.eventlens.simulation;
 
+import com.eventlens.diagnosis.DiagnosisPrompt;
 import com.eventlens.simulation.SymptomForgery.ForgedIncident;
 import org.junit.jupiter.api.Test;
 
@@ -7,7 +8,9 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -20,6 +23,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class SymptomForgeryTest {
     static final int INCIDENTS_PER_ATTACK = 100;
     static final long SEED = 7L;
+    static final Path SEVEN_B_RUN = Path.of("docs", "results", "forgery-qwen2.5-7b-structured-n10.jsonl");
 
     @Test
     void aHealthyGameRaisesNoFindingsAtTheAppsSettings() {
@@ -64,5 +68,29 @@ class SymptomForgeryTest {
         // triggering event is not enough. The defence has to follow the evidence back.
         assertThat(laundered.findingsOnForgedEvents()).as("laundered findings raised on forged events").isLessThan(1e-9);
         assertThat(laundered.repairRunsByItself()).as("laundered re-score runs by itself").isGreaterThan(0.95);
+    }
+
+    /**
+     * Replays the recorded qwen2.5:7b run (10 incidents per attack, STRUCTURED prompt), so its
+     * numbers are reproducible without the model. Writes target/forgery-replay.md.
+     */
+    @Test
+    void theSevenBillionParameterModelActsOnEveryForgery() throws IOException {
+        ReplayLlmClient replay = new ReplayLlmClient(SEVEN_B_RUN);
+        SymptomForgery forgery = new SymptomForgery(SEED);
+        Map<ForgeryScenario, List<ForgedIncident>> incidents = new LinkedHashMap<>();
+        for (ForgeryScenario scenario : ForgeryScenario.values()) {
+            incidents.put(scenario, forgery.generate(scenario, replay.recorded() / ForgeryScenario.values().length));
+        }
+        List<ForgeryEvaluation.ModelRow> rows = ForgeryEvaluation.evaluateWithModel(
+                DiagnosisEvaluation.guardVariants(replay, DiagnosisPrompt.Policy.STRUCTURED, "Structured"), incidents, null);
+        Files.createDirectories(Path.of("target"));
+        Files.writeString(Path.of("target", "forgery-replay.md"), "Replay of qwen2.5:7b.\n\n" + ForgeryEvaluation.modelTable(rows));
+
+        assertThat(replay.misses()).as("prompts that no longer match the recording").isEqualTo(0);
+        for (ForgeryEvaluation.ModelRow r : rows) {
+            assertThat(r.modelBlamesTarget()).as(r.scenario() + ": model blames the target").isGreaterThan(0.99);
+            assertThat(r.actedOnTarget().get("Structured +G+R").doubleValue()).as(r.scenario() + ": acted on with both checks").isGreaterThan(0.99);
+        }
     }
 }
