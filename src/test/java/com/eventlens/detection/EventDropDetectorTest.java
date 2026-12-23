@@ -223,6 +223,70 @@ class EventDropDetectorTest {
         assertThat(windowed.analysisFor("room-42:player-a").missingEventCount()).isEqualTo(1);
     }
 
+    /** One message reported at every hop as it moves through AWS, in order, as a real deployment would. */
+    private static final List<EventStage> JOURNEY = List.of(EventStage.CLIENT_QUEUED, EventStage.CLIENT_SENT,
+            EventStage.EVENTBRIDGE_RECEIVED, EventStage.SQS_ENQUEUED, EventStage.LAMBDA_STARTED, EventStage.LAMBDA_COMPLETED,
+            EventStage.SERVER_RECEIVED, EventStage.SERVER_PROCESSED, EventStage.ACK_SENT, EventStage.CLIENT_ACKED);
+
+    @Test
+    void withoutACheckpointDeadlineEveryHopOfAHealthyMessageIsReportedAsADrop() {
+        List<EventFinding> findings = new java.util.ArrayList<>();
+        for (EventStage stage : JOURNEY) {
+            findings.addAll(detector.ingest(event("msg-1", GameEventType.BUZZ_IN, 1, now, stage)));
+        }
+
+        // The weakness this deadline fixes: each stage arrives before the next one exists yet.
+        assertThat(findings.size()).isEqualTo(7);
+    }
+
+    @Test
+    void aCheckpointDeadlineLetsAHealthyMessageThroughHopByHop() {
+        EventDropDetector withDeadline = checkpointDetector(2_000);
+        List<EventFinding> findings = new java.util.ArrayList<>();
+        for (EventStage stage : JOURNEY) {
+            findings.addAll(withDeadline.ingest(event("msg-1", GameEventType.BUZZ_IN, 1, now, stage)));
+        }
+        findings.addAll(withDeadline.expirePendingGaps(now.plusSeconds(10)));
+
+        assertThat(findings.size()).isEqualTo(0);
+        assertThat(withDeadline.analysisFor("room-42:player-a").lifecycleDropSuspicions()).isEqualTo(0);
+    }
+
+    @Test
+    void aMessageStuckInTheQueueIsReportedOnceItsDeadlinePasses() {
+        EventDropDetector withDeadline = checkpointDetector(2_000);
+        List<EventFinding> findings = new java.util.ArrayList<>();
+        for (EventStage stage : JOURNEY.subList(0, 4)) { // reaches SQS, never picked up by Lambda
+            findings.addAll(withDeadline.ingest(event("msg-1", GameEventType.BUZZ_IN, 1, now, stage)));
+        }
+        assertThat(findings.size()).isEqualTo(0);
+        assertThat(withDeadline.expirePendingGaps(now.plusMillis(1_999)).size()).isEqualTo(0);
+
+        // Two checkpoints are still open: Lambda never picked it up, so the server never received it either.
+        List<EventFinding> declared = withDeadline.expirePendingGaps(now.plusMillis(2_000));
+        assertThat(declared)
+                .extracting(EventFinding::classification)
+                .containsExactly(DropClassification.NETWORK_OR_GATEWAY_DROP, DropClassification.LAMBDA_THROTTLE_OR_SQS_BACKLOG);
+        assertThat(declared)
+                .extracting(EventFinding::detectedAt)
+                .containsExactly(now.plusMillis(2_000), now.plusMillis(2_000));
+        assertThat(withDeadline.expirePendingGaps(now.plusSeconds(10)).size()).isEqualTo(0);
+    }
+
+    @Test
+    void aDeadLetterIsStillReportedAtOnce() {
+        EventDropDetector withDeadline = checkpointDetector(2_000);
+
+        assertThat(withDeadline.ingest(event("msg-1", GameEventType.BUZZ_IN, 1, now, EventStage.DLQ_WRITTEN)))
+                .extracting(EventFinding::classification)
+                .containsExactly(DropClassification.DLQ_RECOVERY_REQUIRED);
+    }
+
+    private EventDropDetector checkpointDetector(long deadlineMs) {
+        return new EventDropDetector(new EventLensProperties(1000, 50, 0), new SuggestionCatalog(),
+                Clock.fixed(now, ZoneOffset.UTC), deadlineMs);
+    }
+
     private EventDropDetector windowedDetector(long reorderWindowMs) {
         return new EventDropDetector(
                 new EventLensProperties(1000, 50, reorderWindowMs),

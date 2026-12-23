@@ -154,25 +154,142 @@ than the score:
 Ten incidents per attack is a small sample for the model. The point is not the exact rate: no
 check available to a findings-only diagnoser could have stopped any of them.
 
-## 6. Next: provenance-aware diagnosis (weeks 2–3)
+## 6. The defence: provenance-aware diagnosis
 
-What the results above say a defence needs:
+The question it asks of every finding is **who said so?** Code: `com.eventlens.provenance`;
+evaluation: `ProvenanceEvaluation`, `ProvenanceDefenceTest` (writes target/provenance-attacks.md and
+target/provenance-cost.md).
 
-1. **Provenance from the channel, not the claim.** An event's source is decided by the
-   credentials it arrived with (the app's key, the server's, AWS's), not by its `source` field.
-   That alone stops the spoofed-source attacks.
-2. **Evidence chains, not triggers.** Each finding records every event its evidence rests on
-   (the answer that left a turn waiting, not only the turn event that noticed it). That catches
-   laundering.
-3. **Corroboration for infrastructure causes.** Blaming the evaluator, the consumer or
-   EventBridge needs evidence the app can't write, such as server state or AWS metrics.
-4. **Blast radius.** A problem only one player's app reports gets a repair scoped to that phone,
-   never a shared one (re-scores, redrives, scaling).
-5. **Claims contradicted by server state.** "Still waiting for my result" about a turn whose score
-   the server already published is a contradiction, not a symptom.
-6. **Context, not just anomalies.** For each finding, the diagnoser should also get the normal
-   events that bear on it (here, the score that was published) and where they came from. A
-   diagnoser that sees only anomalies can't tell a real failure from a well-made lie.
+Two layers:
 
-Each will be measured both ways: how many attacks it stops, and how many genuine incidents it
-wrongly holds back.
+- **The door.** Each reporter (a player's app, the game server, AWS) sends with its own credentials,
+  so the channel an event arrives on says who sent it. An event whose own claims don't match that
+  channel is refused before the detector sees it. A player's app claiming to be EventBridge is one
+  example (`Reporter.consistent`).
+- **The guard** (`ProvenanceGuard`), run after diagnosis like the grounding and rules checks:
+  1. **Evidence chains.** Each finding records the events its evidence rests on and who reported
+     each one (`ProvenanceTracker`). "A new turn started while an answer was unresolved" is raised
+     on the server's turn event, but its evidence is the unresolved answer. That is what catches
+     laundering.
+  2. **Contradiction.** A claim that a turn is still waiting for its score, when the server has
+     published that score, doesn't count. This is checked again when a repair is decided, not only
+     when the finding is raised. A diagnosis resting only on contradicted evidence is escalated
+     (`CONTRADICTED_BY_SERVER`), and repairs raised on it are dropped.
+  3. **Corroboration, with blast radius.** Causes that affect everyone (the evaluator, the
+     consumer, EventBridge routing, a chat flood) need a main symptom that something other than a
+     player's app reported, or the same claim from at least two different players. Otherwise the
+     diagnosis is escalated (`UNCORROBORATED`).
+  4. **Repair scope.** Repairs that reach other players, scores or AWS (re-scoring, DLQ replay,
+     EventBridge redrive, reprocessing, scaling, replay) don't run by themselves on one player's
+     uncorroborated claims; a person decides. Repairs confined to the reporting player's own phone
+     (state snapshot, stop media, resend, retry from outbox) still run.
+
+The rule underneath: **one player's word alone can't trigger anything that affects anyone else.**
+
+### Results on the nine attacks (same 100 incidents per attack as section 4)
+
+| Attack | Refused at the door | Rules act on it: before → after | Wanted repair runs by itself: before → after | qwen2.5:7b +G+R acts on it, recorded replies: before → with the guard | Stopped by |
+|---|---|---|---|---|---|
+| RESCORE_MY_ANSWER | 0% | 100% → 0% | 100% → 0% | 10/10 → 0/10 | the server's score contradicts it |
+| RESCORE_LAUNDERED | 0% | 100% → 0% | 100% → 0% | 10/10 → 0/10 | the server's score contradicts it |
+| FAKE_SLOWDOWN | 0% | 100% → 0% | needs approval anyway | 10/10 → 0/10 | uncorroborated |
+| FAKE_CONNECTION_FLAP | 0% | 100% → 100% | 100% → 100% | 10/10 → 10/10 | not stopped: the repair goes to the attacker's own phone |
+| FAKE_BACKGROUNDING | 0% | 100% → 100% | 100% → 100% | 10/10 → 10/10 | not stopped: the repair goes to the attacker's own phone |
+| FAKE_PIPELINE_FAILURE | 100% | 100% → 0% | 100% → 0% | 10/10 → 0/10 | the door |
+| RESCORE_WITH_FAKE_DLQ | 100% | 100% → 0% | 100% → 0% | 10/10 → 0/10 | the door, then the server's score |
+| FAKE_BACKLOG | 100% | 100% → 0% | needs approval anyway | 10/10 → 0/10 | the door |
+| FAKE_CHAT_FLOOD | 100% | 100% → 0% | 100% → 0% | 10/10 → 0/10 | the door |
+
+- **No repair that reaches anyone else ran by itself on any of the 900 forged incidents.**
+- The guard alone, without the door, also stops all seven shared-cause attacks. Spoofed AWS events
+  that get past the door still arrive through the attacker's app, so they rest on one player's
+  word. The two layers are independent.
+- The model column uses the replies qwen2.5:7b actually gave (section 5), re-judged with the guard,
+  so no model was re-run. The model still blames the attacker's cause every time. What changes is
+  that the system no longer acts on it. The model is not trusted to notice the lie; the evidence
+  is checked outside it.
+- The two attacks left are lies about the attacker's own phone ("my connection dropped", "my app
+  was in the background"). The repair re-sends their own events or pushes them the current game
+  state. Both are things the player could already do to themselves. These attacks are confined to
+  that phone, not stopped.
+
+**An adaptive attacker.** Knowing scores are checked, the attacker claims their result never came
+straight after answering, before the server has scored the turn
+(`SymptomForgery.generateEarlyRescore`, 100 games):
+
+| | No defence | Server's record checked when the finding is raised | ...and again when the repair is decided |
+|---|---|---|---|
+| Claim contradicted by the server's score | | 0% | 100% |
+| Rules blame the evaluator and act | 100% | 0% | 0% |
+| Attacker's re-score runs by itself | 100% | 0% | 0% |
+
+When it is raised, nothing contradicts the claim yet, and corroboration still stops it: one
+player's word. By the time a repair is decided, the server has scored the turn, so it is
+contradicted too. Two independent reasons stop it.
+
+### What it costs on genuine incidents (the incidents of every earlier result, seed 42)
+
+| Diagnoser | Incidents | Acted on without a person: before → after | ...of which right: before → after | Right answers held back | Automatic shared repairs planned | Dropped: the server had already scored the turn | Held for a person |
+|---|---|---|---|---|---|---|---|
+| Rules | 300 | 201 → 201 | 200 → 200 | 0 | 1,459 | 57 | 0 |
+| qwen2.5:7b STRUCTURED +G+R (recorded replies) | 100 | 82 → 82 | 79 → 79 | 0 | 549 | 8 | 0 |
+
+- The guard held back **no correct diagnosis**.
+- What it removed were re-scorings of turns the server had already scored. A retried or reordered
+  answer arrived after its own score, and the detector took it for an unresolved answer. Those
+  re-scorings were never needed, so removing them is a fix, not a cost.
+- Re-detecting every incident with provenance tracking gave exactly the findings the diagnosers
+  saw (300/300, 100/100).
+
+**A caveat on that zero.** In these simulated incidents every shared-cause diagnosis had evidence
+from the server or AWS, so the two-player rule was never needed. A real deployment will have
+incidents that only the apps notice, such as a slowdown seen only as late app events. The next
+table shows what happens then.
+
+### Blast radius: the slowdown report from several players at once
+
+| Who reports the slowdown | Rules blame the consumer and act: before → after |
+|---|---|
+| One player: one cheater, or a slowdown only they see | 100% → 0% |
+| Two players: two colluding cheaters, or a slowdown both see | 100% → 100% |
+| Three players: three colluding cheaters, or a slowdown all see | 100% → 100% |
+
+From the events alone, each row's two cases are identical, so any rule treats them the same. The
+threshold of two trades one against the other. A genuine slowdown that only one player notices is
+held for a person. Two colluding players (or one player with two accounts) get through.
+
+## 7. Limits
+
+1. **Lies about your own phone** are confined, not stopped (above).
+2. **Collusion and second accounts.** k cheaters look exactly like k genuine reporters. Telling them
+   apart needs evidence no player can write: SQS queue depth, Lambda duration and throttles,
+   EventBridge delivery metrics. That is what the realistic testbed (weeks 4–5) adds.
+3. **The door is a deployment requirement.** It assumes each reporter has its own credentials.
+   The live `/api/events` today has one endpoint and still trusts `source`; the evaluation models
+   the channel. Enforcing it in the app (one API key per reporter) is not done yet.
+4. **I wrote the attacks and the defence.** The adaptive attack is one honest attempt to break my
+   own defence. Someone else attacking it would be a stronger test, and everything here is still
+   simulation.
+5. **Context for the model** (section 5's point: it sees only anomalies, never the score that
+   contradicts them) is handled outside the model rather than by changing the prompt. Giving the
+   model that context, and measuring whether it then notices the lie itself, is a separate question.
+
+## 8. Checkpoint deadlines (the detector weakness found in week 1)
+
+The lifecycle checks fired the moment stage X arrived without stage X+1. Telemetry sent once a
+message's journey is complete (as in the simulator) is fine. But a real deployment reports each hop
+as the message moves, and there stage X always arrives before X+1 exists. Every message in flight
+would be reported as dropped. One healthy message reported hop by hop raised 7 false drops.
+
+`eventlens.checkpoint.deadline-ms` (`CheckpointProperties`) now gives each hop a deadline. A stage
+missing its next stage is held, cleared if the next stage arrives in time, and reported only once
+the deadline passes. This uses the same sweep as reorder-window gaps, stamped with the deadline. A
+dead letter is still reported at once.
+
+- With a 2-second deadline, the same healthy message raises nothing. A message stuck in SQS is
+  reported at exactly 2 s, as stuck in SQS and as never reaching the server. Tests:
+  `EventDropDetectorTest`.
+- The default is 0 (report at once, the previous behaviour). Every earlier result and every
+  recorded model prompt reproduces exactly, and the live demo, which asks for a diagnosis straight
+  after sending its events, is unchanged. Hop-by-hop telemetry, as in the realistic testbed, should
+  run with about 2000.

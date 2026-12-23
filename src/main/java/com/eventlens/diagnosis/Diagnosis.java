@@ -70,7 +70,11 @@ public record Diagnosis(
         /** The rule-based diagnoser, run independently, names a different cause. */
         RULES_DISAGREE,
         /** The model's reply was unusable or the model was unreachable; the rules answered instead. */
-        UNUSABLE_MODEL_REPLY
+        UNUSABLE_MODEL_REPLY,
+        /** Every main symptom of the named cause is contradicted by the server's own record. */
+        CONTRADICTED_BY_SERVER,
+        /** A cause that affects everyone rests only on one player's app, with nothing else confirming it. */
+        UNCORROBORATED
     }
 
     public enum Source {

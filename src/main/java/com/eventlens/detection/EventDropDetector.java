@@ -1,5 +1,6 @@
 package com.eventlens.detection;
 
+import com.eventlens.config.CheckpointProperties;
 import com.eventlens.config.EventLensProperties;
 import com.eventlens.model.DropClassification;
 import com.eventlens.model.EventChannel;
@@ -37,32 +38,47 @@ public class EventDropDetector {
     private final EventLensProperties properties;
     private final SuggestionCatalog suggestions;
     private final Clock clock;
+    private final long checkpointDeadlineMs;
     private final Map<String, StreamState> streams = new ConcurrentHashMap<>();
 
     @Autowired
+    public EventDropDetector(EventLensProperties properties, SuggestionCatalog suggestions, CheckpointProperties checkpoint) {
+        this(properties, suggestions, Clock.systemUTC(), checkpoint.deadlineMs());
+    }
+
     public EventDropDetector(EventLensProperties properties, SuggestionCatalog suggestions) {
         this(properties, suggestions, Clock.systemUTC());
     }
 
     public EventDropDetector(EventLensProperties properties, SuggestionCatalog suggestions, Clock clock) {
+        this(properties, suggestions, clock, 0);
+    }
+
+    /**
+     * @param checkpointDeadlineMs see {@link CheckpointProperties#deadlineMs()}; 0 reports a missing
+     *                             next lifecycle stage at once
+     */
+    public EventDropDetector(EventLensProperties properties, SuggestionCatalog suggestions, Clock clock, long checkpointDeadlineMs) {
         this.properties = properties;
         this.suggestions = suggestions;
         this.clock = clock;
+        this.checkpointDeadlineMs = checkpointDeadlineMs;
     }
 
     public List<EventFinding> ingest(GameEventRequest event) {
         StreamState state = streams.computeIfAbsent(event.streamId(), ignored -> new StreamState(properties.maxEventsPerStream()));
         synchronized (state) {
             return state.record(event, Instant.now(clock), properties.lateEventThresholdMs(),
-                    properties.reorderWindowMs(), suggestions);
+                    properties.reorderWindowMs(), checkpointDeadlineMs, suggestions);
         }
     }
 
     /**
-     * Declares every suspected gap whose reorder window has expired, across all streams.
+     * Declares every suspected gap whose reorder window has expired, and every lifecycle stage still
+     * missing at its checkpoint deadline, across all streams.
      * Each stream also does this on every ingest, but a gap at the tail of a stream (no later event
      * ever arrives) needs this periodic sweep — see {@link PendingGapSweeper}. Findings are stamped
-     * with the window deadline, i.e. the moment the gap became declarable; with a sweep interval S
+     * with the deadline, i.e. the moment the gap or drop became declarable; with a sweep interval S
      * the finding is emitted at most S later than that.
      */
     public List<EventFinding> expirePendingGaps() {
@@ -105,6 +121,7 @@ public class EventDropDetector {
         private final Map<String, PendingEvaluation> pendingEvaluations = new HashMap<>();
         private final Deque<EventFinding> recentFindings = new ArrayDeque<>();
         private final List<PendingGap> pendingGaps = new ArrayList<>();
+        private final List<PendingCheckpoint> pendingCheckpoints = new ArrayList<>();
         private long lastSequence;
         private long lastChatSequence;
         private long totalEventsSeen;
@@ -130,6 +147,7 @@ public class EventDropDetector {
                 Instant receivedAt,
                 long lateThresholdMs,
                 long reorderWindowMs,
+                long checkpointDeadlineMs,
                 SuggestionCatalog suggestions
         ) {
             // Gaps whose window expired before this event arrived are declared first, so an event
@@ -147,6 +165,7 @@ public class EventDropDetector {
                 }
             }
             eventStages.computeIfAbsent(event.eventId(), ignored -> EnumSet.noneOf(EventStage.class)).add(event.stage());
+            resolveCheckpoints(event.eventId());
 
             if (event.stage() == EventStage.SERVER_PROCESSED) {
                 if (!seenSequences.add(event.sequence())) {
@@ -184,7 +203,7 @@ public class EventDropDetector {
                 lastSequence = event.sequence();
             }
 
-            lifecycleFinding(event, receivedAt, suggestions).ifPresent(findings::add);
+            lifecycleFinding(event, receivedAt, checkpointDeadlineMs, suggestions).ifPresent(findings::add);
             findings.addAll(gameplayFindings(event, receivedAt, suggestions));
             findings.forEach(this::remember);
             if (expired.isEmpty()) {
@@ -211,11 +230,34 @@ public class EventDropDetector {
             return filled;
         }
 
+        /** Drops checkpoints for this event whose missing next stage has now arrived. */
+        private void resolveCheckpoints(String eventId) {
+            if (pendingCheckpoints.isEmpty()) {
+                return;
+            }
+            EnumSet<EventStage> stages = eventStages.getOrDefault(eventId, EnumSet.noneOf(EventStage.class));
+            pendingCheckpoints.removeIf(c -> c.event().eventId().equals(eventId)
+                    && c.awaiting().stream().anyMatch(stages::contains));
+        }
+
         private List<EventFinding> expireGaps(Instant now, SuggestionCatalog suggestions) {
-            if (pendingGaps.isEmpty()) {
+            if (pendingGaps.isEmpty() && pendingCheckpoints.isEmpty()) {
                 return List.of();
             }
             List<EventFinding> declared = new ArrayList<>();
+            Iterator<PendingCheckpoint> checkpoints = pendingCheckpoints.iterator();
+            while (checkpoints.hasNext()) {
+                PendingCheckpoint c = checkpoints.next();
+                if (c.deadline().isAfter(now)) {
+                    continue;
+                }
+                checkpoints.remove();
+                lifecycleDropSuspicions++;
+                EventFinding drop = finding(c.event(), c.deadline(), c.classification(), EventSeverity.WARNING,
+                        Collections.emptyList(), c.reason() + " (still missing at the checkpoint deadline)", suggestions);
+                remember(drop);
+                declared.add(drop);
+            }
             Iterator<PendingGap> it = pendingGaps.iterator();
             while (it.hasNext()) {
                 PendingGap gap = it.next();
@@ -253,6 +295,7 @@ public class EventDropDetector {
         private java.util.Optional<EventFinding> lifecycleFinding(
                 GameEventRequest event,
                 Instant receivedAt,
+                long checkpointDeadlineMs,
                 SuggestionCatalog suggestions
         ) {
             EnumSet<EventStage> stages = eventStages.getOrDefault(event.eventId(), EnumSet.noneOf(EventStage.class));
@@ -291,9 +334,30 @@ public class EventDropDetector {
                 return java.util.Optional.empty();
             }
 
+            Set<EventStage> awaiting = awaitedStages(classification);
+            if (checkpointDeadlineMs > 0 && !awaiting.isEmpty()) {
+                pendingCheckpoints.add(new PendingCheckpoint(event, classification, reason, awaiting,
+                        receivedAt.plusMillis(checkpointDeadlineMs)));
+                return java.util.Optional.empty();
+            }
+
             lifecycleDropSuspicions++;
             return java.util.Optional.of(finding(event, receivedAt, classification, EventSeverity.WARNING,
                     Collections.emptyList(), reason, suggestions));
+        }
+
+        /** The next stages whose arrival shows the event did not drop at this checkpoint; empty for DLQ (terminal). */
+        private static Set<EventStage> awaitedStages(DropClassification classification) {
+            return switch (classification) {
+                case CLIENT_DISPATCH_DROP -> EnumSet.of(EventStage.CLIENT_SENT);
+                case EVENTBRIDGE_TO_SQS_DROP -> EnumSet.of(EventStage.SQS_ENQUEUED);
+                case LAMBDA_THROTTLE_OR_SQS_BACKLOG -> EnumSet.of(EventStage.LAMBDA_STARTED);
+                case LAMBDA_CONSUMER_FAILURE -> EnumSet.of(EventStage.LAMBDA_COMPLETED, EventStage.SERVER_RECEIVED);
+                case NETWORK_OR_GATEWAY_DROP -> EnumSet.of(EventStage.SERVER_RECEIVED);
+                case SERVER_PROCESSING_DROP -> EnumSet.of(EventStage.SERVER_PROCESSED);
+                case ACK_DELIVERY_DROP -> EnumSet.of(EventStage.CLIENT_ACKED);
+                default -> EnumSet.noneOf(EventStage.class);
+            };
         }
 
         private List<EventFinding> gameplayFindings(
@@ -542,6 +606,11 @@ public class EventDropDetector {
         }
 
         /** A suspected gap waiting out the reorder window before being declared a SEQUENCE_GAP. */
+        /** A lifecycle stage that arrived without its next stage, waiting until {@code deadline} for it. */
+        private record PendingCheckpoint(GameEventRequest event, DropClassification classification, String reason,
+                                         Set<EventStage> awaiting, Instant deadline) {
+        }
+
         private record PendingGap(GameEventRequest revealedBy, long expectedSequence, Set<Long> stillMissing, Instant deadline) {
         }
     }

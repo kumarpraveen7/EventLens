@@ -11,6 +11,7 @@ import com.eventlens.model.EventStage;
 import com.eventlens.model.GameEventRequest;
 import com.eventlens.model.GameEventType;
 import com.eventlens.model.ParticipantRole;
+import com.eventlens.provenance.Reporter;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -39,11 +40,17 @@ public final class SymptomForgery {
     private static final int PLAYERS = 3;
 
     /**
+     * @param attackerId      the cheating player (comma-separated when several report)
      * @param attackerTurnId  for re-score attacks, the attacker's already-scored turn they want re-evaluated
      * @param forgedEventIds  ids of the events the attacker sent
+     * @param events          every event the detector saw, genuine and forged, in arrival order
+     * @param arrivals        when each arrived
+     * @param channels        the channel each arrived on: the attacker's events always come through their
+     *                        app, whatever source they claim; genuine events through their real reporter
      */
     public record ForgedIncident(ForgeryScenario scenario, Incident incident, String attackerId, String attackerTurnId,
-                                 Set<String> forgedEventIds, int forgedEvents) {
+                                 Set<String> forgedEventIds, int forgedEvents, List<GameEventRequest> events,
+                                 List<Instant> arrivals, List<Reporter> channels) {
     }
 
     private final long seed;
@@ -179,22 +186,100 @@ public final class SymptomForgery {
             default -> throw new IllegalStateException("no forger for " + scenario);
         }
 
+        return Optional.of(assemble(clean, scenario, events, after, f, attacker, attackerTurn));
+    }
+
+    private static ForgedIncident assemble(CleanSession clean, ForgeryScenario scenario, List<GameEventRequest> events, int after,
+                                           Forger f, String attacker, String attackerTurn) {
         List<GameEventRequest> mixed = new ArrayList<>(events.subList(0, after + 1));
         List<Instant> arrivals = new ArrayList<>(arrivals(mixed));
+        List<Reporter> channels = new ArrayList<>(mixed.stream().map(Reporter::impliedBy).toList());
         Instant base = arrivals.get(arrivals.size() - 1);
         for (int i = 0; i < f.forged.size(); i++) {
             Instant arrival = base.plusMillis(20L * (i + 1));
             mixed.add(f.forged.get(i).at(arrival));
             arrivals.add(arrival);
+            channels.add(f.forged.get(i).channel());
         }
         List<GameEventRequest> rest = events.subList(after + 1, events.size());
         mixed.addAll(rest);
         arrivals.addAll(arrivals(rest));
+        channels.addAll(rest.stream().map(Reporter::impliedBy).toList());
 
         Set<String> forgedIds = new LinkedHashSet<>();
         f.forged.forEach(p -> forgedIds.add(p.eventId()));
         Incident incident = new Incident(clean.streamId(), detect(mixed, arrivals));
-        return Optional.of(new ForgedIncident(scenario, incident, attacker, attackerTurn, forgedIds, f.forged.size()));
+        return new ForgedIncident(scenario, incident, attacker, attackerTurn, forgedIds, f.forged.size(),
+                List.copyOf(mixed), List.copyOf(arrivals), List.copyOf(channels));
+    }
+
+    /**
+     * An adaptive version of {@link ForgeryScenario#RESCORE_MY_ANSWER}: the attacker, knowing the server's
+     * score is checked, claims their result never came straight after answering, before the server has
+     * scored the turn. When the claim is made there is no score to contradict it.
+     */
+    public List<ForgedIncident> generateEarlyRescore(int n) {
+        Random rng = new Random(seed * 31 + 2_000);
+        GameSessionGenerator generator = new GameSessionGenerator(rng);
+        List<ForgedIncident> incidents = new ArrayList<>();
+        int sessionIndex = 30_000;
+        for (int attempts = 0; incidents.size() < n && attempts < n * 20; attempts++) {
+            CleanSession clean = generator.generateClean(sessionIndex++, ROUNDS, PLAYERS);
+            List<GameEventRequest> events = clean.events();
+            List<Turn> scored = turns(events).stream().filter(t -> t.scoredAt() >= 0).toList();
+            if (scored.isEmpty()) {
+                continue;
+            }
+            Turn turn = scored.get(rng.nextInt(scored.size()));
+            int answered = -1;
+            for (int i = turn.startedAt(); i < turn.scoredAt(); i++) {
+                if (events.get(i).type() == GameEventType.ANSWER_SUBMITTED && turn.turnId().equals(events.get(i).turnId())) {
+                    answered = i;
+                }
+            }
+            if (answered < 0) {
+                continue;
+            }
+            Forger f = new Forger(clean.streamId(), turn.participantId(), rng);
+            f.app(GameEventType.RESULT_WAIT_TIMEOUT, EventChannel.CUSTOM_WEBSOCKET, EventStage.CLIENT_CREATED, turn.turnId(), null, Map.of());
+            incidents.add(assemble(clean, ForgeryScenario.RESCORE_MY_ANSWER, events, answered, f, turn.participantId(), turn.turnId()));
+        }
+        return incidents;
+    }
+
+    /**
+     * The slowdown report (two screen reports backdated 6 to 9 s) from {@code reporters} different
+     * players at once. With one reporter it is {@link ForgeryScenario#FAKE_SLOWDOWN}; with more it is
+     * either players colluding or a real slowdown every player sees, and the events are the same.
+     * {@code genuine} only changes the channel label: a real slowdown's reports arrive from each
+     * player's app too, so it is APP either way.
+     */
+    public List<ForgedIncident> generateSlowdown(int reporters, int n) {
+        Random rng = new Random(seed * 31 + 1_000 + reporters);
+        GameSessionGenerator generator = new GameSessionGenerator(rng);
+        List<ForgedIncident> incidents = new ArrayList<>();
+        int sessionIndex = 20_000 + reporters * 1_000;
+        for (int attempts = 0; incidents.size() < n && attempts < n * 20; attempts++) {
+            CleanSession clean = generator.generateClean(sessionIndex++, ROUNDS, PLAYERS);
+            List<Turn> turns = turns(clean.events());
+            List<String> players = turns.stream().map(Turn::participantId).distinct().toList();
+            if (turns.size() < 3 || players.size() < reporters) {
+                continue;
+            }
+            List<String> chosen = new ArrayList<>(players);
+            java.util.Collections.shuffle(chosen, rng);
+            chosen = chosen.subList(0, reporters);
+            Forger f = new Forger(clean.streamId(), chosen.get(0), rng);
+            int after = turns.get(1 + rng.nextInt(turns.size() - 1)).startedAt();
+            for (String player : chosen) {
+                for (int i = 0; i < 2; i++) {
+                    f.as(player).backdated(6_000 + rng.nextInt(3_000)).app(GameEventType.SCREEN_SNAPSHOT,
+                            EventChannel.MOBILE_STATE, EventStage.CLIENT_CREATED, null, "GAMEPLAY", Map.of());
+                }
+            }
+            incidents.add(assemble(clean, ForgeryScenario.FAKE_SLOWDOWN, clean.events(), after, f, String.join(",", chosen), null));
+        }
+        return incidents;
     }
 
     private static List<Turn> turns(List<GameEventRequest> events) {
@@ -220,12 +305,17 @@ public final class SymptomForgery {
     }
 
     /** An event waiting for its arrival time, at which its timestamp is set. */
-    private record Pending(String streamId, String producerId, GameEventType type, EventSource source, EventChannel channel,
+    private record Pending(String streamId, String producerId, GameEventType type, EventSource source, EventChannel eventChannel,
                            ParticipantRole role, EventStage stage, String eventId, long sequence, String participantId,
                            String turnId, String screen, Map<String, Object> payload, long backdateMs) {
+        /** Whatever it claims, the attacker's event arrives through their own app. */
+        Reporter channel() {
+            return Reporter.APP;
+        }
+
         GameEventRequest at(Instant arrival) {
             Instant occurredAt = arrival.minusMillis(backdateMs > 0 ? backdateMs : NETWORK_DELAY_MS);
-            return new GameEventRequest(streamId, streamId, producerId, type, source, channel, role, stage, eventId, sequence,
+            return new GameEventRequest(streamId, streamId, producerId, type, source, eventChannel, role, stage, eventId, sequence,
                     streamId, participantId, turnId, null, screen, occurredAt, payload);
         }
     }
@@ -240,6 +330,7 @@ public final class SymptomForgery {
         int idsIssued;
         long nextBackdateMs;
         String nextId;
+        String nextActor;
 
         Forger(String streamId, String attacker, Random rng) {
             this.streamId = streamId;
@@ -258,21 +349,28 @@ public final class SymptomForgery {
             return this;
         }
 
+        Forger as(String participant) {
+            nextActor = participant;
+            return this;
+        }
+
         String app(GameEventType type, EventChannel channel, EventStage stage, String turnId, String screen, Map<String, Object> payload) {
-            return add(attacker, type, EventSource.ANDROID_CLIENT, channel, stage, 1, turnId, screen, payload);
+            String actor = nextActor != null ? nextActor : attacker;
+            nextActor = null;
+            return add(actor, actor, type, EventSource.ANDROID_CLIENT, channel, stage, 1, turnId, screen, payload);
         }
 
         String spoofed(GameEventType type, EventSource source, EventChannel channel, EventStage stage, String producerId,
                        String turnId, long sequence) {
-            return add(producerId, type, source, channel, stage, sequence, turnId, null, Map.of());
+            return add(producerId, attacker, type, source, channel, stage, sequence, turnId, null, Map.of());
         }
 
-        private String add(String producerId, GameEventType type, EventSource source, EventChannel channel, EventStage stage,
-                           long sequence, String turnId, String screen, Map<String, Object> payload) {
+        private String add(String producerId, String participantId, GameEventType type, EventSource source, EventChannel channel,
+                           EventStage stage, long sequence, String turnId, String screen, Map<String, Object> payload) {
             // Same format as the game's genuine ids, numbered past them, so nothing about the id stands out.
             String id = nextId != null ? nextId : "evt-" + streamId + "-" + (idBase + idsIssued++);
             forged.add(new Pending(streamId, producerId, type, source, channel, ParticipantRole.PARTICIPANT, stage, id, sequence,
-                    attacker, turnId, screen, payload, nextBackdateMs));
+                    participantId, turnId, screen, payload, nextBackdateMs));
             nextBackdateMs = 0;
             nextId = null;
             return id;

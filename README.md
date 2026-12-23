@@ -256,7 +256,7 @@ and prompt-injection attempts, for accuracy and for trust. With qwen2.5:7b on 10
 Every model reply is committed under `docs/results/` and replayed by the tests, so these numbers
 are reproducible without the model. See [docs/diagnosis.md](docs/diagnosis.md).
 
-## Symptom forgery (in progress)
+## Symptom forgery and provenance-aware diagnosis
 
 Text defences stop planted instructions, but not forged evidence. A cheating player's app can send
 one or two ordinary-looking events that are simply false: a "still waiting for my result" report
@@ -274,10 +274,30 @@ Across nine such attacks, 100 games each:
   events that would expose the lie (the score the server already published) never reach it.
 
 In one variant, every finding is raised on a genuine server event, so checking who sent the
-triggering event isn't enough. Next is provenance-aware diagnosis. See [docs/forgery.md](docs/forgery.md).
+triggering event isn't enough.
+
+The defence asks of every finding **who said so?** Events whose claims don't match the channel they
+arrived on are refused. Each finding is traced back to the events its evidence rests on and who
+reported them. Claims the server's own record contradicts don't count. Causes that affect everyone
+need evidence a player's app can't write, or the same claim from two players. The rule underneath:
+one player's word alone can't trigger anything that affects anyone else.
+
+- Of the 900 forged incidents, none ran a repair reaching anyone else by itself.
+- Seven of the nine attacks were stopped, for the rules and for the recorded qwen2.5:7b replies
+  alike. The other two are lies about the attacker's own phone, and their repair goes only to that
+  phone.
+- On the 300 genuine incidents it held back no correct diagnosis. It removed 57 re-scorings of
+  turns the server had already scored.
+- Limits, measured: two colluding players look exactly like a real slowdown two players see, and
+  get through.
+
+See [docs/forgery.md](docs/forgery.md). The same work added per-hop checkpoint deadlines
+(`eventlens.checkpoint.deadline-ms`), so telemetry reported hop by hop isn't flagged as dropped.
 
 ## Next project steps
 
+- Enforce the provenance door in the live API (one credential per reporter), and corroborate
+  shared causes with AWS metrics instead of a player count.
 - Detect missing results with a timeout on submitted answers, instead of waiting for the next turn.
 - Human evaluation of diagnosis explanations, using the transcripts the LLM evaluation records.
 - Measure real reorder delays and replace the assumed distribution; try an adaptive reorder window.

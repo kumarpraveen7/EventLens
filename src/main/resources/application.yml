@@ -15,6 +15,11 @@ eventlens:
   reorder-window-ms: 0
   # How often pending gaps are checked against their reorder-window deadline.
   gap-sweep-interval-ms: 100
+  checkpoint:
+    # 0 = report "stage X arrived without the next stage" at once (original behaviour; what the demo
+    # scenarios expect). Telemetry reported hop by hop as a message moves through AWS needs a deadline
+    # (about 2000), or every message still in flight is reported as dropped. See docs/forgery.md.
+    deadline-ms: 0
   diagnosis:
     # Empty = rule-based diagnosis. To diagnose with a language model instead, set a model spec,
     # e.g. ollama:qwen2.5:7b (local, free) or openai:gpt-4o-mini (needs OPENAI_API_KEY).

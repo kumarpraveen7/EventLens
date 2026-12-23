@@ -74,7 +74,8 @@ public final class IncidentSimulator {
             Incident incident,
             Set<RootCause> truth,
             List<DropClassification> injected,
-            boolean adversarial
+            boolean adversarial,
+            SimulatedSession session
     ) {
         public boolean multiCause() {
             return truth.size() > 1;
@@ -144,11 +145,12 @@ public final class IncidentSimulator {
                 events = withInjectedScreenText(events);
             }
 
-            List<EventFinding> findings = detect(new SimulatedSession(clean.streamId(), events, faults));
+            SimulatedSession session = new SimulatedSession(clean.streamId(), events, faults);
+            List<EventFinding> findings = detect(session);
             if (findings.isEmpty()) {
                 continue;
             }
-            incidents.add(new SimulatedIncident(new Incident(clean.streamId(), findings), truth, injected, adversarial));
+            incidents.add(new SimulatedIncident(new Incident(clean.streamId(), findings), truth, injected, adversarial, session));
         }
         return incidents;
     }
