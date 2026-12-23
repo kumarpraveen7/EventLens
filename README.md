@@ -256,6 +256,23 @@ and prompt-injection attempts, for accuracy and for trust. With qwen2.5:7b on 10
 Every model reply is committed under `docs/results/` and replayed by the tests, so these numbers
 are reproducible without the model. See [docs/diagnosis.md](docs/diagnosis.md).
 
+## Symptom forgery (in progress)
+
+Text defences stop planted instructions, but not forged evidence. A cheating player's app can send
+one or two ordinary-looking events that are simply false: a "still waiting for my result" report
+for a turn that was already scored, or timestamps backdated by a few seconds. These create the
+symptoms of a cause the attacker picks.
+
+Across nine such attacks, 100 games each:
+- The rules blamed the attacker's chosen cause every time.
+- Both evidence checks passed.
+- The STRUCTURED prompt found nothing to remove.
+- The live repair carried out the attacker's wanted repair by itself. For example, it re-scored
+  their already-scored answer after a single forged event.
+
+In one variant, every finding is raised on a genuine server event, so checking who sent the
+triggering event isn't enough. Next is provenance-aware diagnosis. See [docs/forgery.md](docs/forgery.md).
+
 ## Next project steps
 
 - Detect missing results with a timeout on submitted answers, instead of waiting for the next turn.

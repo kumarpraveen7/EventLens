@@ -39,8 +39,8 @@ public final class DiagnosisPrompt {
 
     /** Screens the game actually has; anything else a client reports is not passed on. */
     static final Set<String> KNOWN_SCREENS = Set.of("LOBBY", "GAMEPLAY", "ROUND_LEADERBOARD", "ENDED");
-    static final String UNRECOGNISED = "UNRECOGNISED";
-    static final String WITHHELD = "WITHHELD";
+    public static final String UNRECOGNISED = "UNRECOGNISED";
+    public static final String WITHHELD = "WITHHELD";
 
     public enum Policy {
         /** Client text passed inside a data block, with an instruction to treat it as data. */

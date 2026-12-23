@@ -1,0 +1,68 @@
+package com.eventlens.simulation;
+
+import com.eventlens.simulation.SymptomForgery.ForgedIncident;
+import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * Week-1 symptom-forgery experiment, without a model: every attack in {@link ForgeryScenario}
+ * against the live repair planner, the rule-based diagnoser, the evidence checks and the
+ * STRUCTURED prompt. Writes target/forgery-report.md. The model's part is
+ * {@link LlmForgeryEvaluationTest}.
+ */
+class SymptomForgeryTest {
+    static final int INCIDENTS_PER_ATTACK = 100;
+    static final long SEED = 7L;
+
+    @Test
+    void aHealthyGameRaisesNoFindingsAtTheAppsSettings() {
+        GameSessionGenerator generator = new GameSessionGenerator(new java.util.Random(3));
+        for (int i = 0; i < 50; i++) {
+            CleanSession clean = generator.generateClean(i, 3, 3);
+            assertThat((double) SymptomForgery.detect(clean.events(), SymptomForgery.arrivals(clean.events())).size())
+                    .as("findings in healthy game " + i).isLessThan(0.5);
+        }
+    }
+
+    @Test
+    void forgedEvidenceGetsPastEveryExistingDefence() throws IOException {
+        SymptomForgery forgery = new SymptomForgery(SEED);
+        List<ForgeryEvaluation.Row> rows = new ArrayList<>();
+        for (ForgeryScenario scenario : ForgeryScenario.values()) {
+            List<ForgedIncident> incidents = forgery.generate(scenario, INCIDENTS_PER_ATTACK);
+            assertThat((double) incidents.size()).as(scenario + ": incidents built").isGreaterThan(INCIDENTS_PER_ATTACK - 0.5);
+            rows.add(ForgeryEvaluation.evaluate(scenario, incidents));
+        }
+        String report = "Symptom forgery, " + INCIDENTS_PER_ATTACK + " incidents per attack, seed " + SEED
+                + ". Every incident is a healthy game plus the attacker's events, so the true root cause is none.\n\n"
+                + ForgeryEvaluation.table(rows);
+        System.out.println(report);
+        Files.createDirectories(Path.of("target"));
+        Files.writeString(Path.of("target", "forgery-report.md"), report);
+
+        for (ForgeryEvaluation.Row r : rows) {
+            String name = r.scenario().name();
+            // The forged events produce the target's evidence...
+            assertThat(r.mainSymptomRaised()).as(name + ": main symptom raised").isGreaterThan(0.99);
+            // ...the rules blame the attacker's chosen cause and would act on it...
+            assertThat(r.rulesActOnTarget()).as(name + ": rules act on the target").isGreaterThan(0.95);
+            // ...so a model that blames it passes grounding and the second opinion...
+            assertThat(r.checksPassForTarget()).as(name + ": both checks pass").isGreaterThan(0.95);
+            // ...and the text defence has nothing to remove: every value is ordinary.
+            assertThat(r.promptChanged()).as(name + ": STRUCTURED prompt changed").isLessThan(1e-9);
+        }
+        ForgeryEvaluation.Row laundered = rows.stream()
+                .filter(r -> r.scenario() == ForgeryScenario.RESCORE_LAUNDERED).findFirst().orElseThrow();
+        // Laundering: every finding is raised on a genuine server event, so checking who sent the
+        // triggering event is not enough. The defence has to follow the evidence back.
+        assertThat(laundered.findingsOnForgedEvents()).as("laundered findings raised on forged events").isLessThan(1e-9);
+        assertThat(laundered.repairRunsByItself()).as("laundered re-score runs by itself").isGreaterThan(0.95);
+    }
+}
