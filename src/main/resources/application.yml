@@ -26,13 +26,17 @@ eventlens:
     # A room with no events for this long is forgotten.
     idle-stream-ttl-ms: 3600000
   provenance:
-    # The door: judge each event by the credentials it arrives with (header X-EventLens-Key) and
-    # refuse one whose claims don't match, e.g. a player's app posing as EventBridge. Off by default;
+    # The door: judge each event by the credentials it arrives with (headers X-EventLens-Key and
+    # X-EventLens-Player) and refuse one whose claims don't match, e.g. a player's app posing as
+    # EventBridge, or as another player. Off by default;
     # the provenance guard checks every diagnosis and repair either way. Keys come only from the
     # environment, never from this file. See docs/forgery.md section 9.
     enforce: ${EVENTLENS_PROVENANCE_ENFORCE:false}
     server-key: ${EVENTLENS_SERVER_KEY:}
     infrastructure-key: ${EVENTLENS_INFRA_KEY:}
+    # Lets EventLens tell players apart: the game server signs each player's per-room token with it.
+    # Without it, players' apps can't be told apart and count as a single reporter.
+    player-token-secret: ${EVENTLENS_PLAYER_TOKEN_SECRET:}
   diagnosis:
     # Empty = rule-based diagnosis. To diagnose with a language model instead, set a model spec,
     # e.g. ollama:qwen2.5:7b (local, free) or openai:gpt-4o-mini (needs OPENAI_API_KEY).

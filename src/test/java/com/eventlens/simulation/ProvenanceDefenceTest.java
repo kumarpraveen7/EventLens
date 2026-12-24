@@ -65,8 +65,8 @@ class ProvenanceDefenceTest {
             String name = r.scenario().name();
             assertThat(r.trials()).as(name + ": incidents").isEqualTo(PER_ATTACK);
             assertThat(r.rulesActBefore()).as(name + ": rules act on it, no defence").isGreaterThan(0.99);
-            // Nothing that reaches other players, scores or AWS runs by itself on a forgery.
-            assertThat(r.sharedRepairDefended()).as(name + ": a shared repair runs by itself").isLessThan(1e-9);
+            // Nothing that reaches other players, scores or AWS is approved to run automatically on a forgery.
+            assertThat(r.sharedRepairDefended()).as(name + ": a shared repair approved to run automatically").isLessThan(1e-9);
             assertThat(modelRows.get(r.scenario()).actedBefore()).as(name + ": 7B +G+R acts on it").isGreaterThan(0.99);
             if (CLIENT_ONLY.contains(r.scenario().target())) {
                 // The limit, kept visible: a player can lie about their own phone, and the repair goes
@@ -94,18 +94,26 @@ class ProvenanceDefenceTest {
         assertThat(adaptive.repairAtDecision()).as("early re-score repair runs, checked at decision").isLessThan(1e-9);
 
         List<BlastRow> blast = new ArrayList<>();
-        blast.add(ProvenanceEvaluation.blast("One player: one cheater, or a slowdown only they see", 1,
+        blast.add(ProvenanceEvaluation.blast("One player: one cheater, or a slowdown only they see", 1, 1,
                 forgery.generateSlowdown(1, PER_ATTACK), guard));
-        blast.add(ProvenanceEvaluation.blast("Two players: two colluding cheaters, or a slowdown both see", 2,
+        blast.add(ProvenanceEvaluation.blast("One cheater filing half the reports under another player's id", 2, 1,
+                forgery.generateBorrowedIdSlowdown(PER_ATTACK), guard));
+        blast.add(ProvenanceEvaluation.blast("Two players: two colluding accounts, or a slowdown both see", 2, 2,
                 forgery.generateSlowdown(2, PER_ATTACK), guard));
-        blast.add(ProvenanceEvaluation.blast("Three players: three colluding cheaters, or a slowdown all see", 3,
+        blast.add(ProvenanceEvaluation.blast("Three players: three colluding accounts, or a slowdown all see", 3, 3,
                 forgery.generateSlowdown(3, PER_ATTACK), guard));
         assertThat(blast.get(0).rulesActBefore()).isGreaterThan(0.99);
+        assertThat(blast.get(0).rulesActFaceValue()).as("one player's slowdown, ids at face value").isLessThan(1e-9);
         assertThat(blast.get(0).rulesActDefended()).as("one player's slowdown, defended").isLessThan(1e-9);
-        // The second limit: from the events alone, two colluding players look exactly like a real
-        // slowdown two players see. Telling them apart needs evidence the players can't write.
-        assertThat(blast.get(1).rulesActDefended()).as("two players' slowdown, defended").isGreaterThan(0.99);
-        assertThat(blast.get(2).rulesActDefended()).as("three players' slowdown, defended").isGreaterThan(0.99);
+        // One cheater claiming a second player's id passes corroboration if ids are taken at face
+        // value; with player tokens it is one sender, so it doesn't.
+        assertThat(blast.get(1).rulesActBefore()).isGreaterThan(0.99);
+        assertThat(blast.get(1).rulesActFaceValue()).as("borrowed id, ids at face value").isGreaterThan(0.99);
+        assertThat(blast.get(1).rulesActDefended()).as("borrowed id, ids from player tokens").isLessThan(1e-9);
+        // The remaining limit: two real colluding accounts look exactly like a real slowdown two
+        // players see. Telling them apart needs evidence the players can't write.
+        assertThat(blast.get(2).rulesActDefended()).as("two players' slowdown, defended").isGreaterThan(0.99);
+        assertThat(blast.get(3).rulesActDefended()).as("three players' slowdown, defended").isGreaterThan(0.99);
 
         write("provenance-attacks.md", "Symptom forgery against provenance-aware diagnosis, " + PER_ATTACK
                 + " incidents per attack, seed " + SEED + " (the incidents of target/forgery-report.md). Model columns: "

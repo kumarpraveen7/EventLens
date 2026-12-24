@@ -15,6 +15,7 @@ import com.eventlens.model.EventStage;
 import com.eventlens.model.GameEventRequest;
 import com.eventlens.model.GameEventType;
 import com.eventlens.model.ParticipantRole;
+import com.eventlens.provenance.ProvenanceDoor;
 import com.eventlens.recovery.RecoveryAction;
 import com.eventlens.recovery.RecoveryActionType;
 import org.junit.jupiter.api.Test;
@@ -86,11 +87,14 @@ class EventLensApplicationTests {
         String room = "spring-cheater-" + System.nanoTime();
         // Works whether or not the door is enforced in this environment.
         String serverKey = provenance.enforce() ? provenance.serverKey() : null;
-        controller.ingest(serverKey, event(room, "e1", GameEventType.TURN_STARTED, true, 1, "turn-1", "player-a"));
-        controller.ingest(serverKey, event(room, "e2", GameEventType.ANSWER_SUBMITTED, true, 2, "turn-1", "player-a"));
-        controller.ingest(serverKey, event(room, "e3", GameEventType.SCORE_UPDATED, true, 3, "turn-1", "player-a"));
-        controller.ingest(serverKey, event(room, "e4", GameEventType.TURN_STARTED, true, 4, "turn-2", "player-b"));
-        controller.ingest(null, event(room, "e5", GameEventType.RESULT_WAIT_TIMEOUT, false, 1, "turn-1", "player-a"));
+        String secret = provenance.playerTokenSecret();
+        String playerA = provenance.enforce() && secret != null && !secret.isBlank()
+                ? ProvenanceDoor.playerToken(secret, room, "player-a") : null;
+        controller.ingest(serverKey, null, event(room, "e1", GameEventType.TURN_STARTED, true, 1, "turn-1", "player-a"));
+        controller.ingest(serverKey, null, event(room, "e2", GameEventType.ANSWER_SUBMITTED, true, 2, "turn-1", "player-a"));
+        controller.ingest(serverKey, null, event(room, "e3", GameEventType.SCORE_UPDATED, true, 3, "turn-1", "player-a"));
+        controller.ingest(serverKey, null, event(room, "e4", GameEventType.TURN_STARTED, true, 4, "turn-2", "player-b"));
+        controller.ingest(null, playerA, event(room, "e5", GameEventType.RESULT_WAIT_TIMEOUT, false, 1, "turn-1", "player-a"));
 
         List<RecoveryActionType> plan = controller.recoveryPlan(room).stream().map(RecoveryAction::type).toList();
         assertThat(plan.contains(RecoveryActionType.REQUEST_REEVALUATION)).isEqualTo(false);

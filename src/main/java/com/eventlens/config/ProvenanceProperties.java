@@ -14,7 +14,12 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  *                          the repository.
  * @param infrastructureKey the key AWS-side reporters (EventBridge, the SQS consumer, the DLQ
  *                          reprocessor, IVS) send with. Same rule.
+ * @param playerTokenSecret the secret the game server signs each player's per-room token with
+ *                          (see ProvenanceDoor#playerToken). When set and enforcing, a player's app
+ *                          must send its token, and the player it names is who sent the event. When
+ *                          not set, players' apps can't be told apart, so their reports all count as
+ *                          a single reporter. Same rule as the keys: environment only.
  */
 @ConfigurationProperties(prefix = "eventlens.provenance")
-public record ProvenanceProperties(boolean enforce, String serverKey, String infrastructureKey) {
+public record ProvenanceProperties(boolean enforce, String serverKey, String infrastructureKey, String playerTokenSecret) {
 }

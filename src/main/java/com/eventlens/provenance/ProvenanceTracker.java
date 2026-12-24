@@ -10,7 +10,6 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Deque;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -19,7 +18,7 @@ import java.util.TreeSet;
 
 /**
  * Follows each finding back to the events it rests on, and who reported them, for one game room.
- * It watches the same events as the detector, in the same order, with the channel each arrived on.
+ * It watches the same events as the detector, in the same order, with who sent each.
  *
  * <p>Two things it tracks beyond the triggering event:
  * <ul>
@@ -35,17 +34,20 @@ import java.util.TreeSet;
  *
  * <p>The server's telemetry can be lost, so when a {@link SystemOfRecord} is available it is asked
  * too, at decision time: a turn it has a score for, or a missing event it has applied, contradicts
- * the claim even when the report of it never arrived.
+ * the claim even when the report of it never arrived. The record is asked from a {@link Snapshot},
+ * so a caller holding a lock can take the snapshot, release the lock, and only then ask. A record
+ * that fails to answer counts as no answer: the claim is judged on telemetry alone.
  *
- * <p>Memory is bounded: it keeps the latest {@code capacity} event reports, scored turns and
- * findings, like the detector's own per-room limits.
+ * <p>Memory is bounded: the latest {@code capacity} event reports, scored turns, findings and
+ * turns waiting for a score, and at most {@value #MAX_EVIDENCE_PER_TURN} answers per waiting turn.
  */
 public final class ProvenanceTracker {
     public static final int DEFAULT_CAPACITY = 10_000;
+    public static final int MAX_EVIDENCE_PER_TURN = 100;
 
     private final SystemOfRecord record;
     private final int capacity;
-    private final Map<String, List<Evidence>> waitingForScore = new HashMap<>();
+    private final Map<String, List<Evidence>> waitingForScore;
     private final Set<String> scoredByServer;
     private final Map<String, Evidence> lastReportOfEvent;
     private final Deque<FindingProvenance> provenance = new ArrayDeque<>();
@@ -61,26 +63,34 @@ public final class ProvenanceTracker {
     public ProvenanceTracker(SystemOfRecord record, int capacity) {
         this.record = record;
         this.capacity = Math.max(1, capacity);
-        this.lastReportOfEvent = new LinkedHashMap<>(16, 0.75f, false) {
+        this.lastReportOfEvent = bounded(this.capacity);
+        this.waitingForScore = bounded(this.capacity);
+        this.scoredByServer = Collections.newSetFromMap(bounded(this.capacity));
+    }
+
+    private static <K, V> Map<K, V> bounded(int limit) {
+        return new LinkedHashMap<>(16, 0.75f, false) {
             @Override
-            protected boolean removeEldestEntry(Map.Entry<String, Evidence> eldest) {
-                return size() > ProvenanceTracker.this.capacity;
+            protected boolean removeEldestEntry(Map.Entry<K, V> eldest) {
+                return size() > limit;
             }
         };
-        this.scoredByServer = Collections.newSetFromMap(new LinkedHashMap<>(16, 0.75f, false) {
-            @Override
-            protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
-                return size() > ProvenanceTracker.this.capacity;
-            }
-        });
+    }
+
+    /** As {@link #observe(GameEventRequest, Reporter, String, List)}, taking the event's participant id at face value. */
+    public List<FindingProvenance> observe(GameEventRequest event, Reporter channel, List<EventFinding> raised) {
+        return observe(event, channel, channel == Reporter.APP ? event.participantId() : null, raised);
     }
 
     /**
      * Records one event and explains the findings the detector raised on it. Call once per ingested
      * event, in ingest order, after the detector has seen it.
+     *
+     * @param player for a player's app, the player who sent it (authenticated when the door is on);
+     *               null if the app wasn't identified
      */
-    public List<FindingProvenance> observe(GameEventRequest event, Reporter channel, List<EventFinding> raised) {
-        Evidence trigger = new Evidence(event.eventId(), channel, event.participantId());
+    public List<FindingProvenance> observe(GameEventRequest event, Reporter channel, String player, List<EventFinding> raised) {
+        Evidence trigger = new Evidence(event.eventId(), channel, channel == Reporter.APP ? player : event.participantId());
         List<FindingProvenance> explained = new ArrayList<>();
         for (EventFinding finding : raised) {
             // A gap or checkpoint whose deadline passed is declared when the next event arrives, but
@@ -119,19 +129,42 @@ public final class ProvenanceTracker {
 
     /** Every finding's provenance, with contradictions checked against the server's record as it is now. */
     public List<FindingProvenance> all() {
-        return provenance.stream().map(this::recheck).toList();
+        return snapshot().resolve();
     }
 
-    private FindingProvenance recheck(FindingProvenance p) {
+    /** A copy of what's needed to check provenance, safe to resolve after releasing any lock held while taking it. */
+    public Snapshot snapshot() {
+        return new Snapshot(List.copyOf(provenance), Set.copyOf(scoredByServer), record);
+    }
+
+    /** Provenance as copied, and the server's record to check it against. */
+    public static final class Snapshot {
+        private final List<FindingProvenance> raised;
+        private final Set<String> scoredByServer;
+        private final SystemOfRecord record;
+
+        private Snapshot(List<FindingProvenance> raised, Set<String> scoredByServer, SystemOfRecord record) {
+            this.raised = raised;
+            this.scoredByServer = scoredByServer;
+            this.record = record;
+        }
+
+        /** Checks every finding against the server's telemetry and, where available, its record. May call the record. */
+        public List<FindingProvenance> resolve() {
+            return raised.stream().map(p -> recheck(p, scoredByServer, record)).toList();
+        }
+    }
+
+    private static FindingProvenance recheck(FindingProvenance p, Set<String> scoredByServer, SystemOfRecord record) {
         if (p.contradicted()) {
             return p;
         }
         return switch (p.finding().classification()) {
-            case MISSING_BACKEND_RESPONSE -> settleTurns(p, true);
+            case MISSING_BACKEND_RESPONSE -> settleTurns(p, scoredByServer, record);
             case SEQUENCE_GAP -> {
                 List<Long> missing = p.finding().missingSequences() == null ? List.of() : p.finding().missingSequences();
                 Set<Long> applied = new TreeSet<>();
-                missing.stream().filter(record::applied).forEach(applied::add);
+                missing.stream().filter(q -> ask(() -> record.applied(q))).forEach(applied::add);
                 String contradiction = !missing.isEmpty() && applied.size() == missing.size()
                         ? "the server's record shows events " + missing + " applied; only the reports of them were lost"
                         : null;
@@ -144,16 +177,16 @@ public final class ProvenanceTracker {
 
     /**
      * Marks the turns the finding calls unresolved that the server has scored: from its telemetry,
-     * and at decision time also from its record. Contradicted only when every one of them is scored.
+     * and, when a record is given, from its record. Contradicted only when every one of them is scored.
      */
-    private FindingProvenance settleTurns(FindingProvenance p, boolean askRecord) {
+    private static FindingProvenance settleTurns(FindingProvenance p, Set<String> scoredByServer, SystemOfRecord record) {
         List<String> turns = unresolvedTurnIds(p.finding());
         Set<String> settled = new TreeSet<>();
         boolean fromRecord = false;
         for (String t : turns) {
             if (scoredByServer.contains(t)) {
                 settled.add(t);
-            } else if (askRecord && record.scored(t)) {
+            } else if (record != null && ask(() -> record.scored(t))) {
                 settled.add(t);
                 fromRecord = true;
             }
@@ -165,6 +198,15 @@ public final class ProvenanceTracker {
                 : fromRecord ? "the server's record has a score for turn " + String.join(", ", settled) + "; only the report of it was lost"
                 : "the server has scored turn " + String.join(", ", settled);
         return new FindingProvenance(p.finding(), p.trigger(), p.claim(), contradiction, settled, p.settledSequences());
+    }
+
+    /** A record that can't answer (unreachable, timed out) counts as no answer. */
+    private static boolean ask(java.util.function.BooleanSupplier question) {
+        try {
+            return question.getAsBoolean();
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
     }
 
     private FindingProvenance explain(EventFinding finding, GameEventRequest event, Evidence trigger) {
@@ -180,7 +222,8 @@ public final class ProvenanceTracker {
         if (claim.isEmpty()) {
             claim.add(trigger);
         }
-        return settleTurns(new FindingProvenance(finding, trigger, List.copyOf(claim)), false);
+        // When raised, only the server's telemetry so far; the record is asked at decision time.
+        return settleTurns(new FindingProvenance(finding, trigger, List.copyOf(claim)), scoredByServer, null);
     }
 
     /** Mirrors the detector's own bookkeeping of answers awaiting a score. */
@@ -190,7 +233,10 @@ public final class ProvenanceTracker {
         switch (event.type()) {
             case ANSWER_SUBMITTED, TRANSCRIPT_CHUNK -> {
                 if (turn != null) {
-                    waitingForScore.computeIfAbsent(turn, t -> new ArrayList<>()).add(evidence);
+                    List<Evidence> answers = waitingForScore.computeIfAbsent(turn, t -> new ArrayList<>());
+                    if (answers.size() < MAX_EVIDENCE_PER_TURN) {
+                        answers.add(evidence);
+                    }
                 }
             }
             case ANSWER_VALIDATED, SCORE_UPDATED -> {
@@ -205,6 +251,16 @@ public final class ProvenanceTracker {
             default -> {
             }
         }
+    }
+
+    /** How many turns are waiting for a score, for tests of the memory bound. */
+    int turnsWaiting() {
+        return waitingForScore.size();
+    }
+
+    /** How many answers are kept for one waiting turn, for tests of the memory bound. */
+    int answersKept(String turn) {
+        return waitingForScore.getOrDefault(turn, List.of()).size();
     }
 
     private static List<String> unresolvedTurnIds(EventFinding finding) {

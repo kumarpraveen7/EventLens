@@ -16,15 +16,18 @@ for the 2 s checkpoint deadline, then prints what the detector found, the repair
 The last two scenarios are attacks: a cheating player's app forging evidence.
 
 To see the provenance door refuse the spoofed scenario, start the app with it enforced, and give the
-demo the same keys so it can send the server's and AWS's events with them (pick your own secrets):
-    export EVENTLENS_SERVER_KEY=some-secret EVENTLENS_INFRA_KEY=another-secret
+demo the same secrets, so it can send the server's and AWS's events with their keys and sign each
+player's token as the game server would (pick your own secrets):
+    export EVENTLENS_SERVER_KEY=some-secret EVENTLENS_INFRA_KEY=another-secret EVENTLENS_PLAYER_TOKEN_SECRET=a-third
     EVENTLENS_PROVENANCE_ENFORCE=true mvn spring-boot:run
-    python3 scripts/demo.py spoofed          # in a terminal with the same two keys exported
+    python3 scripts/demo.py spoofed          # in a terminal with the same three exported
 
 The scenarios live in scripts/demo-scenarios.json; DemoScenariosTest checks they still produce what
 they claim. Standard library only.
 """
 import argparse
+import hashlib
+import hmac
 import json
 import os
 import sys
@@ -42,6 +45,15 @@ INFRASTRUCTURE_STAGES = {"EVENTBRIDGE_RECEIVED", "SQS_ENQUEUED", "LAMBDA_STARTED
 SERVER_STAGES = {"SERVER_RECEIVED", "SERVER_PROCESSED", "ACK_SENT"}
 INFRASTRUCTURE_SOURCES = {"IVS_EVENTBRIDGE", "IVS_STAGE", "IVS_CHAT", "LAMBDA_CONSUMER", "SQS_DLQ_REPROCESSOR"}
 KEYS = {"SERVER": os.environ.get("EVENTLENS_SERVER_KEY"), "INFRASTRUCTURE": os.environ.get("EVENTLENS_INFRA_KEY"), "APP": None}
+PLAYER_TOKEN_SECRET = os.environ.get("EVENTLENS_PLAYER_TOKEN_SECRET")
+
+
+def player_token(room_id, player):
+    """The per-room token the game server would give a player's app (mirrors ProvenanceDoor.playerToken)."""
+    if not PLAYER_TOKEN_SECRET or not player:
+        return None
+    digest = hmac.new(PLAYER_TOKEN_SECRET.encode(), (room_id + "\n" + player).encode(), hashlib.sha256).hexdigest()
+    return player + "." + digest
 
 
 def claimed_reporter(event):
@@ -54,11 +66,13 @@ def claimed_reporter(event):
     return "APP"
 
 
-def call(base, path, body=None, timeout=200, key=None):
+def call(base, path, body=None, timeout=200, key=None, player=None):
     data = None if body is None else json.dumps(body).encode()
     headers = {"Content-Type": "application/json"}
     if key:
         headers["X-EventLens-Key"] = key
+    if player:
+        headers["X-EventLens-Player"] = player
     request = urllib.request.Request(base + path, data=data, method="POST" if body is not None else "GET", headers=headers)
     with urllib.request.urlopen(request, timeout=timeout) as response:
         return json.loads(response.read().decode())
@@ -104,18 +118,20 @@ def run(base, scenario):
         # Each event goes with the credentials of whoever really sends it: for the attacks, the
         # cheating player's app, whatever the event claims.
         sender = spec.get("sentBy", claimed_reporter(event))
+        token = player_token(event["roomId"], event.get("participantId")) if sender == "APP" else None
         try:
-            call(base, "/api/events", event, key=KEYS[sender])
+            call(base, "/api/events", event, key=KEYS[sender], player=token)
             accepted += 1
         except urllib.error.HTTPError as e:
             if e.code != 403:
                 raise
             refused += 1
             print("  Refused at the door: " + short(json.loads(e.read().decode()).get("reason", ""), 160))
-            if "sentBy" not in spec and KEYS[sender] is None and sender != "APP" and not hinted:
+            missing = (sender != "APP" and KEYS[sender] is None) or (sender == "APP" and token is None)
+            if "sentBy" not in spec and missing and not hinted:
                 hinted = True
-                print("  (The app is enforcing the door, but this terminal has no EVENTLENS_SERVER_KEY /\n"
-                      "   EVENTLENS_INFRA_KEY exported, so even genuine server and AWS events are refused.)")
+                print("  (The app is enforcing the door, but this terminal is missing EVENTLENS_SERVER_KEY,\n"
+                      "   EVENTLENS_INFRA_KEY or EVENTLENS_PLAYER_TOKEN_SECRET, so even genuine events are refused.)")
     print("\nSent %d events, %d refused. Waiting %.1f s: a message only counts as stuck once the checkpoint deadline passes."
           % (accepted, refused, CHECKPOINT_WAIT_S))
     time.sleep(CHECKPOINT_WAIT_S)

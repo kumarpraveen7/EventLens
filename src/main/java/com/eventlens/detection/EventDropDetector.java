@@ -91,11 +91,19 @@ public class EventDropDetector {
         return ingest(event, Reporter.impliedBy(event));
     }
 
+    /** Ingests an event that arrived on {@code channel}, taking its participant id at face value. */
+    public List<EventFinding> ingest(GameEventRequest event, Reporter channel) {
+        return ingest(event, channel, channel == Reporter.APP ? event.participantId() : null);
+    }
+
     /**
      * Ingests an event that arrived on {@code channel}: who actually sent it, as established by the
-     * credentials it came with. The channel is recorded with every finding the event leads to.
+     * credentials it came with. The sender is recorded with every finding the event leads to.
+     *
+     * @param player for a player's app, the player who sent it (from their token when the door is
+     *               on); null if the app wasn't identified
      */
-    public List<EventFinding> ingest(GameEventRequest event, Reporter channel) {
+    public List<EventFinding> ingest(GameEventRequest event, Reporter channel, String player) {
         while (true) {
             StreamState state = streams.computeIfAbsent(event.streamId(), ignored -> new StreamState(
                     properties.maxEventsPerStream(), retention.effectiveMaxEventIds(), records.apply(event.streamId())));
@@ -106,22 +114,28 @@ public class EventDropDetector {
                 Instant now = Instant.now(clock);
                 List<EventFinding> findings = state.record(event, now, properties.lateEventThresholdMs(),
                         properties.reorderWindowMs(), checkpointDeadlineMs, suggestions);
-                state.provenance.observe(event, channel, findings);
+                state.provenance.observe(event, channel, player, findings);
                 state.lastActivity = now;
                 return findings;
             }
         }
     }
 
-    /** Where each of the room's recent findings came from, checked against the server's record as it is now. */
+    /**
+     * Where each of the room's recent findings came from, checked against the server's record as it
+     * is now. The room is locked only while its provenance is copied; the server's record is asked
+     * after the lock is released, so a slow record never holds up the room's incoming events.
+     */
     public List<FindingProvenance> provenanceFor(String streamId) {
         StreamState state = streams.get(streamId);
         if (state == null) {
             return List.of();
         }
+        ProvenanceTracker.Snapshot snapshot;
         synchronized (state) {
-            return state.provenance.all();
+            snapshot = state.provenance.snapshot();
         }
+        return snapshot.resolve();
     }
 
     /** As {@link #provenanceFor}, but as it stood when each finding was raised. */

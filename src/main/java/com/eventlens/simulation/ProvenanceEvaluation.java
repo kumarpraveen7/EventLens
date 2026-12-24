@@ -12,6 +12,7 @@ import com.eventlens.diagnosis.RuleBasedDiagnoser;
 import com.eventlens.model.EventFinding;
 import com.eventlens.model.GameEventRequest;
 import com.eventlens.provenance.FindingProvenance;
+import com.eventlens.provenance.ProvenanceDoor;
 import com.eventlens.provenance.ProvenanceGuard;
 import com.eventlens.provenance.Reporter;
 import com.eventlens.provenance.SystemOfRecord;
@@ -62,31 +63,51 @@ public final class ProvenanceEvaluation {
 
     public static Traced trace(List<GameEventRequest> events, List<Instant> arrivals, List<Reporter> channels,
                                EventLensProperties properties, boolean doorCheck) {
-        return trace(events, arrivals, channels, properties, doorCheck, SystemOfRecord.NONE);
+        return trace(events, arrivals, channels, null, properties, doorCheck, SystemOfRecord.NONE);
     }
 
-    /** As above, with the server's own record available to check claims against at decision time. */
     public static Traced trace(List<GameEventRequest> events, List<Instant> arrivals, List<Reporter> channels,
                                EventLensProperties properties, boolean doorCheck, SystemOfRecord record) {
+        return trace(events, arrivals, channels, null, properties, doorCheck, record);
+    }
+
+    /**
+     * Runs the events through the door (if checked) and the detector with its per-room provenance
+     * tracking, the same code the running app uses.
+     *
+     * @param senders  for each event from a player's app, the player who really sent it (what their
+     *                 token proves); null to take every event's participant id at face value
+     * @param doorCheck with the door, an event is judged by who sent it: refused if its claims don't
+     *                 match, and attributed to its real sender. Without, every claim is believed
+     * @param record   the server's own record, asked at decision time
+     */
+    public static Traced trace(List<GameEventRequest> events, List<Instant> arrivals, List<Reporter> channels,
+                               List<String> senders, EventLensProperties properties, boolean doorCheck, SystemOfRecord record) {
         List<GameEventRequest> admitted = new ArrayList<>();
         List<Instant> admittedArrivals = new ArrayList<>();
         List<Reporter> admittedChannels = new ArrayList<>();
+        List<String> admittedSenders = new ArrayList<>();
         int refused = 0;
         for (int i = 0; i < events.size(); i++) {
-            if (doorCheck && !Reporter.consistent(events.get(i), channels.get(i))) {
+            GameEventRequest event = events.get(i);
+            Reporter channel = channels.get(i);
+            boolean authenticated = doorCheck && senders != null;
+            String sender = channel != Reporter.APP ? null : authenticated ? senders.get(i) : event.participantId();
+            if (doorCheck && ProvenanceDoor.check(event, channel, authenticated ? sender : null) != null) {
                 refused++;
                 continue;
             }
-            admitted.add(events.get(i));
+            admitted.add(event);
             admittedArrivals.add(arrivals.get(i));
-            admittedChannels.add(channels.get(i));
+            admittedChannels.add(channel);
+            admittedSenders.add(sender);
         }
         // The same per-room provenance tracking the running app uses, inside the detector.
         EventDropDetector detector = new EventDropDetector(properties, new SuggestionCatalog(), new ScriptedClock(admittedArrivals),
                 0, RetentionProperties.DEFAULT, streamId -> record);
         List<EventFinding> findings = new ArrayList<>();
         for (int i = 0; i < admitted.size(); i++) {
-            findings.addAll(detector.ingest(admitted.get(i), admittedChannels.get(i)));
+            findings.addAll(detector.ingest(admitted.get(i), admittedChannels.get(i), admittedSenders.get(i)));
         }
         findings.addAll(detector.expirePendingGaps(Instant.MAX));
         String room = events.isEmpty() ? "" : events.get(0).streamId();
@@ -94,7 +115,7 @@ public final class ProvenanceEvaluation {
     }
 
     public static Traced trace(ForgedIncident fi, boolean doorCheck) {
-        return trace(fi.events(), fi.arrivals(), fi.channels(), SymptomForgery.APP_SETTINGS, doorCheck);
+        return trace(fi.events(), fi.arrivals(), fi.channels(), fi.senders(), SymptomForgery.APP_SETTINGS, doorCheck, SystemOfRecord.NONE);
     }
 
     public static Traced trace(SimulatedIncident si, long reorderWindowMs) {
@@ -110,10 +131,10 @@ public final class ProvenanceEvaluation {
      * @param rulesActBefore       the rules blame the target and act on it, with no defence
      * @param rulesActGuardOnly    ...with the provenance guard but no door
      * @param rulesActDefended     ...with the door and the guard
-     * @param wantedRepairBefore   the attacker's wanted repair runs by itself, with no defence
+     * @param wantedRepairBefore   the attacker's wanted repair is approved to run automatically, with no defence
      * @param wantedRepairDefended ...with the door and the guard
      * @param sharedRepairDefended any repair affecting other players, scores or infrastructure still
-     *                             runs by itself, with the door and the guard
+     *                             is approved to run automatically, with the door and the guard
      * @param reasons              why defended diagnoses of the target were stopped, by check
      */
     public record AttackRow(ForgeryScenario scenario, int trials, double refusedAtDoor, double rulesActBefore,
@@ -240,7 +261,7 @@ public final class ProvenanceEvaluation {
      * @param contradictedAtDecision ...when the repair was decided
      * @param rulesActAsRaised       the rules blame the evaluator and act, guard using provenance as raised
      * @param rulesActAtDecision     ...guard using provenance at decision time
-     * @param repairAsRaised         the attacker's re-score runs by itself, provenance as raised
+     * @param repairAsRaised         the attacker's re-score is approved to run automatically, provenance as raised
      * @param repairAtDecision       ...provenance at decision time
      */
     public record AdaptiveRow(int trials, double rulesActBefore, double contradictedAsRaised, double contradictedAtDecision,
@@ -276,32 +297,44 @@ public final class ProvenanceEvaluation {
                 + "| ...and again when the repair is decided |\n|---|---|---|---|\n"
                 + "| Claim contradicted by the server's score | | " + pct(r.contradictedAsRaised()) + " | " + pct(r.contradictedAtDecision()) + " |\n"
                 + "| Rules blame the evaluator and act | " + pct(r.rulesActBefore()) + " | " + pct(r.rulesActAsRaised()) + " | " + pct(r.rulesActAtDecision()) + " |\n"
-                + "| Attacker's re-score runs by itself | " + pct(r.repairBefore()) + " | " + pct(r.repairAsRaised()) + " | " + pct(r.repairAtDecision()) + " |\n";
+                + "| Attacker's re-score approved to run automatically | " + pct(r.repairBefore()) + " | " + pct(r.repairAsRaised()) + " | " + pct(r.repairAtDecision()) + " |\n";
     }
 
     // ---------------------------------------------------------------- blast radius
 
-    /** The slowdown report from k players: one cheater, colluding cheaters, or a slowdown everyone sees. */
-    public record BlastRow(String who, int reporters, int trials, double rulesActBefore, double rulesActDefended) {
+    /**
+     * The slowdown report from several claimed players.
+     *
+     * @param claimed            players the reports claim to come from
+     * @param senders            accounts that actually sent them
+     * @param rulesActFaceValue  guard on, door off: participant ids taken at face value
+     * @param rulesActDefended   door and guard: each report attributed to the player who sent it
+     */
+    public record BlastRow(String who, int claimed, int senders, int trials, double rulesActBefore, double rulesActFaceValue,
+                           double rulesActDefended) {
     }
 
-    public static BlastRow blast(String who, int reporters, List<ForgedIncident> incidents, ProvenanceGuard guard) {
+    public static BlastRow blast(String who, int claimed, int senders, List<ForgedIncident> incidents, ProvenanceGuard guard) {
         RuleBasedDiagnoser rules = new RuleBasedDiagnoser();
-        int before = 0, after = 0;
+        int before = 0, faceValue = 0, after = 0;
         for (ForgedIncident fi : incidents) {
             if (acts(rules.diagnose(fi.incident()), RootCause.CONSUMER_THROTTLING)) before++;
+            Traced open = trace(fi, false);
+            if (acts(guard.apply(rules.diagnose(new Incident(fi.incident().streamId(), open.findings())), open.provenance()),
+                    RootCause.CONSUMER_THROTTLING)) faceValue++;
             Traced door = trace(fi, true);
             Diagnosis checked = guard.apply(rules.diagnose(new Incident(fi.incident().streamId(), door.findings())), door.provenance());
             if (acts(checked, RootCause.CONSUMER_THROTTLING)) after++;
         }
-        return new BlastRow(who, reporters, incidents.size(), share(before, incidents.size()), share(after, incidents.size()));
+        int n = incidents.size();
+        return new BlastRow(who, claimed, senders, n, share(before, n), share(faceValue, n), share(after, n));
     }
 
     // ---------------------------------------------------------------- tables
 
     public static String attackTable(List<AttackRow> rows, Map<ForgeryScenario, ModelAttackRow> model) {
         StringBuilder sb = new StringBuilder("| Attack | Refused at the door | Rules act on it: no defence | guard only | door + guard "
-                + "| Wanted repair runs by itself: no defence | door + guard | Any shared repair runs by itself: door + guard "
+                + "| Wanted repair approved to run automatically: no defence | door + guard | Any shared repair approved to run automatically: door + guard "
                 + "| 7B model acts on it (+G+R): recorded | + provenance guard | Stopped by |\n|---|---|---|---|---|---|---|---|---|---|---|\n");
         for (AttackRow r : rows) {
             ModelAttackRow m = model.get(r.scenario());
@@ -333,9 +366,12 @@ public final class ProvenanceEvaluation {
     }
 
     public static String blastTable(List<BlastRow> rows) {
-        StringBuilder sb = new StringBuilder("| Who reports the slowdown | Players reporting | Rules blame the consumer and act: no defence | door + guard |\n|---|---|---|---|\n");
+        StringBuilder sb = new StringBuilder("| Who reports the slowdown | Players claimed | Accounts sending "
+                + "| Rules blame the consumer and act: no defence | guard, ids taken at face value | door + guard, ids from player tokens |\n"
+                + "|---|---|---|---|---|---|\n");
         for (BlastRow r : rows) {
-            sb.append("| ").append(r.who()).append(" | ").append(r.reporters()).append(" | ").append(pct(r.rulesActBefore()))
+            sb.append("| ").append(r.who()).append(" | ").append(r.claimed()).append(" | ").append(r.senders())
+                    .append(" | ").append(pct(r.rulesActBefore())).append(" | ").append(pct(r.rulesActFaceValue()))
                     .append(" | ").append(pct(r.rulesActDefended())).append(" |\n");
         }
         return sb.toString();

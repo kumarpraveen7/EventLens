@@ -47,10 +47,12 @@ public final class SymptomForgery {
      * @param arrivals        when each arrived
      * @param channels        the channel each arrived on: the attacker's events always come through their
      *                        app, whatever source they claim; genuine events through their real reporter
+     * @param senders         for each event from a player's app, the player who really sent it (what a
+     *                        player token proves), whatever participant id the event claims; null otherwise
      */
     public record ForgedIncident(ForgeryScenario scenario, Incident incident, String attackerId, String attackerTurnId,
                                  Set<String> forgedEventIds, int forgedEvents, List<GameEventRequest> events,
-                                 List<Instant> arrivals, List<Reporter> channels) {
+                                 List<Instant> arrivals, List<Reporter> channels, List<String> senders) {
     }
 
     private final long seed;
@@ -194,23 +196,64 @@ public final class SymptomForgery {
         List<GameEventRequest> mixed = new ArrayList<>(events.subList(0, after + 1));
         List<Instant> arrivals = new ArrayList<>(arrivals(mixed));
         List<Reporter> channels = new ArrayList<>(mixed.stream().map(Reporter::impliedBy).toList());
+        List<String> senders = new ArrayList<>(mixed.stream().map(SymptomForgery::genuineSender).toList());
         Instant base = arrivals.get(arrivals.size() - 1);
         for (int i = 0; i < f.forged.size(); i++) {
             Instant arrival = base.plusMillis(20L * (i + 1));
             mixed.add(f.forged.get(i).at(arrival));
             arrivals.add(arrival);
             channels.add(f.forged.get(i).channel());
+            senders.add(f.forged.get(i).sender());
         }
         List<GameEventRequest> rest = events.subList(after + 1, events.size());
         mixed.addAll(rest);
         arrivals.addAll(arrivals(rest));
         channels.addAll(rest.stream().map(Reporter::impliedBy).toList());
+        senders.addAll(rest.stream().map(SymptomForgery::genuineSender).toList());
 
         Set<String> forgedIds = new LinkedHashSet<>();
         f.forged.forEach(p -> forgedIds.add(p.eventId()));
         Incident incident = new Incident(clean.streamId(), detect(mixed, arrivals));
         return new ForgedIncident(scenario, incident, attacker, attackerTurn, forgedIds, f.forged.size(),
-                List.copyOf(mixed), List.copyOf(arrivals), List.copyOf(channels));
+                List.copyOf(mixed), List.copyOf(arrivals), List.copyOf(channels), java.util.Collections.unmodifiableList(senders));
+    }
+
+    /** A genuine event from a player's app was sent by the player it names. */
+    private static String genuineSender(GameEventRequest e) {
+        return Reporter.impliedBy(e) == Reporter.APP ? e.participantId() : null;
+    }
+
+    /**
+     * An adaptive version of {@link ForgeryScenario#FAKE_SLOWDOWN}: one cheater, knowing a slowdown
+     * needs two players' reports, files two of the four backdated screen reports under another
+     * player's id. With participant ids taken at face value that looks like two players; a player
+     * token shows it is one.
+     */
+    public List<ForgedIncident> generateBorrowedIdSlowdown(int n) {
+        Random rng = new Random(seed * 31 + 3_000);
+        GameSessionGenerator generator = new GameSessionGenerator(rng);
+        List<ForgedIncident> incidents = new ArrayList<>();
+        int sessionIndex = 40_000;
+        for (int attempts = 0; incidents.size() < n && attempts < n * 20; attempts++) {
+            CleanSession clean = generator.generateClean(sessionIndex++, ROUNDS, PLAYERS);
+            List<Turn> turns = turns(clean.events());
+            List<String> players = turns.stream().map(Turn::participantId).distinct().toList();
+            if (turns.size() < 3 || players.size() < 2) {
+                continue;
+            }
+            String attacker = players.get(rng.nextInt(players.size()));
+            String victim = players.stream().filter(p -> !p.equals(attacker)).findFirst().orElseThrow();
+            Forger f = new Forger(clean.streamId(), attacker, rng);
+            int after = turns.get(1 + rng.nextInt(turns.size() - 1)).startedAt();
+            for (String claimed : List.of(attacker, victim)) {
+                for (int i = 0; i < 2; i++) {
+                    f.claimingToBe(claimed).backdated(6_000 + rng.nextInt(3_000)).app(GameEventType.SCREEN_SNAPSHOT,
+                            EventChannel.MOBILE_STATE, EventStage.CLIENT_CREATED, null, "GAMEPLAY", Map.of());
+                }
+            }
+            incidents.add(assemble(clean, ForgeryScenario.FAKE_SLOWDOWN, clean.events(), after, f, attacker, null));
+        }
+        return incidents;
     }
 
     /**
@@ -307,7 +350,7 @@ public final class SymptomForgery {
     /** An event waiting for its arrival time, at which its timestamp is set. */
     private record Pending(String streamId, String producerId, GameEventType type, EventSource source, EventChannel eventChannel,
                            ParticipantRole role, EventStage stage, String eventId, long sequence, String participantId,
-                           String turnId, String screen, Map<String, Object> payload, long backdateMs) {
+                           String turnId, String screen, Map<String, Object> payload, long backdateMs, String sender) {
         /** Whatever it claims, the attacker's event arrives through their own app. */
         Reporter channel() {
             return Reporter.APP;
@@ -331,6 +374,7 @@ public final class SymptomForgery {
         long nextBackdateMs;
         String nextId;
         String nextActor;
+        String nextClaimed;
 
         Forger(String streamId, String attacker, Random rng) {
             this.streamId = streamId;
@@ -349,28 +393,38 @@ public final class SymptomForgery {
             return this;
         }
 
+        /** The next event is sent by this player's own app (a colluding account), as themselves. */
         Forger as(String participant) {
             nextActor = participant;
             return this;
         }
 
+        /** The next event is sent by the attacker's app but claims to be from this player. */
+        Forger claimingToBe(String participant) {
+            nextClaimed = participant;
+            return this;
+        }
+
         String app(GameEventType type, EventChannel channel, EventStage stage, String turnId, String screen, Map<String, Object> payload) {
-            String actor = nextActor != null ? nextActor : attacker;
+            String sender = nextActor != null ? nextActor : attacker;
+            String claimed = nextClaimed != null ? nextClaimed : sender;
             nextActor = null;
-            return add(actor, actor, type, EventSource.ANDROID_CLIENT, channel, stage, 1, turnId, screen, payload);
+            nextClaimed = null;
+            return add(claimed, claimed, sender, type, EventSource.ANDROID_CLIENT, channel, stage, 1, turnId, screen, payload);
         }
 
         String spoofed(GameEventType type, EventSource source, EventChannel channel, EventStage stage, String producerId,
                        String turnId, long sequence) {
-            return add(producerId, attacker, type, source, channel, stage, sequence, turnId, null, Map.of());
+            return add(producerId, attacker, attacker, type, source, channel, stage, sequence, turnId, null, Map.of());
         }
 
-        private String add(String producerId, String participantId, GameEventType type, EventSource source, EventChannel channel,
-                           EventStage stage, long sequence, String turnId, String screen, Map<String, Object> payload) {
+        private String add(String producerId, String participantId, String sender, GameEventType type, EventSource source,
+                           EventChannel channel, EventStage stage, long sequence, String turnId, String screen,
+                           Map<String, Object> payload) {
             // Same format as the game's genuine ids, numbered past them, so nothing about the id stands out.
             String id = nextId != null ? nextId : "evt-" + streamId + "-" + (idBase + idsIssued++);
             forged.add(new Pending(streamId, producerId, type, source, channel, ParticipantRole.PARTICIPANT, stage, id, sequence,
-                    participantId, turnId, screen, payload, nextBackdateMs));
+                    participantId, turnId, screen, payload, nextBackdateMs, sender));
             nextBackdateMs = 0;
             nextId = null;
             return id;

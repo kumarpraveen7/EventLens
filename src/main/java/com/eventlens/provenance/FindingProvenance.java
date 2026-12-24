@@ -35,6 +35,11 @@ public record FindingProvenance(EventFinding finding, Evidence trigger, List<Evi
     }
 
     /** One event behind a finding, and who reported it. */
+    /**
+     * @param participantId for a player's app, the player who sent it: from their token when the door
+     *                      is on, the event's own participant id when it is off. Null when the app
+     *                      wasn't identified; all such reports count as one reporter.
+     */
     public record Evidence(String eventId, Reporter reporter, String participantId) {
     }
 
@@ -50,7 +55,7 @@ public record FindingProvenance(EventFinding finding, Evidence trigger, List<Evi
     /** Distinct players whose apps made the claim. */
     public Set<String> appReporters() {
         return claim.stream().filter(e -> e.reporter() == Reporter.APP)
-                .map(e -> e.participantId() == null ? "unknown app" : e.participantId())
+                .map(e -> e.participantId() == null ? "an unidentified app" : e.participantId())
                 .collect(Collectors.toCollection(java.util.TreeSet::new));
     }
 }

@@ -59,15 +59,16 @@ public final class TelemetryLossEvaluation {
     }
 
     /** The telemetry that reached EventLens after loss. */
-    record Lossy(List<GameEventRequest> events, List<Instant> arrivals, List<Reporter> channels) {
+    record Lossy(List<GameEventRequest> events, List<Instant> arrivals, List<Reporter> channels, List<String> senders) {
     }
 
     /** Drops each report not in {@code keep} with probability p. One draw per report, so runs are reproducible. */
-    static Lossy lose(List<GameEventRequest> events, List<Instant> arrivals, List<Reporter> channels, Set<String> keep,
-                      double p, Random rng) {
+    static Lossy lose(List<GameEventRequest> events, List<Instant> arrivals, List<Reporter> channels, List<String> senders,
+                      Set<String> keep, double p, Random rng) {
         List<GameEventRequest> e = new ArrayList<>();
         List<Instant> a = new ArrayList<>();
         List<Reporter> c = new ArrayList<>();
+        List<String> s = senders == null ? null : new ArrayList<>();
         for (int i = 0; i < events.size(); i++) {
             boolean lost = rng.nextDouble() < p;
             if (lost && !keep.contains(events.get(i).eventId())) {
@@ -76,8 +77,11 @@ public final class TelemetryLossEvaluation {
             e.add(events.get(i));
             a.add(arrivals.get(i));
             c.add(channels.get(i));
+            if (s != null) {
+                s.add(senders.get(i));
+            }
         }
-        return new Lossy(e, a, c);
+        return new Lossy(e, a, c, s);
     }
 
     /** The server's own state: the turns it scored and the events it applied, whether or not it reported them. */
@@ -125,7 +129,7 @@ public final class TelemetryLossEvaluation {
         for (SimulatedIncident si : incidents) {
             List<GameEventRequest> events = si.session().events();
             List<Reporter> channels = events.stream().map(Reporter::impliedBy).toList();
-            Lossy lossy = lose(events, EvaluationRunner.arrivalTimes(si.session()), channels, Set.of(), loss, rng);
+            Lossy lossy = lose(events, EvaluationRunner.arrivalTimes(si.session()), channels, null, Set.of(), loss, rng);
             SystemOfRecord record = recordOf(events, Set.of());
             Traced plain = ProvenanceEvaluation.trace(lossy.events(), lossy.arrivals(), lossy.channels(), properties, true);
             Traced checked = ProvenanceEvaluation.trace(lossy.events(), lossy.arrivals(), lossy.channels(), properties, true, record);
@@ -171,7 +175,7 @@ public final class TelemetryLossEvaluation {
 
     // ---------------------------------------------------------------- attacks
 
-    /** Across all nine attacks at one loss rate: how often the rules act on the attacker's cause, and the wanted repair runs by itself. */
+    /** Across all nine attacks at one loss rate: how often the rules act on the attacker's cause, and the wanted repair is approved to run automatically. */
     public record AttackRow(double loss, int incidents, double actsNone, double actsGuard, double actsRecord,
                             double repairNone, double repairGuard, double repairRecord) {
     }
@@ -186,12 +190,15 @@ public final class TelemetryLossEvaluation {
             ForgeryScenario scenario = entry.getKey();
             for (ForgedIncident fi : entry.getValue()) {
                 n++;
-                Lossy lossy = lose(fi.events(), fi.arrivals(), fi.channels(), fi.forgedEventIds(), loss, rng);
+                Lossy lossy = lose(fi.events(), fi.arrivals(), fi.channels(), fi.senders(), fi.forgedEventIds(), loss, rng);
                 SystemOfRecord record = recordOf(fi.events(), fi.forgedEventIds());
                 EventLensProperties settings = SymptomForgery.APP_SETTINGS;
-                Traced open = ProvenanceEvaluation.trace(lossy.events(), lossy.arrivals(), lossy.channels(), settings, false);
-                Traced door = ProvenanceEvaluation.trace(lossy.events(), lossy.arrivals(), lossy.channels(), settings, true);
-                Traced checked = ProvenanceEvaluation.trace(lossy.events(), lossy.arrivals(), lossy.channels(), settings, true, record);
+                Traced open = ProvenanceEvaluation.trace(lossy.events(), lossy.arrivals(), lossy.channels(), lossy.senders(), settings,
+                        false, SystemOfRecord.NONE);
+                Traced door = ProvenanceEvaluation.trace(lossy.events(), lossy.arrivals(), lossy.channels(), lossy.senders(), settings,
+                        true, SystemOfRecord.NONE);
+                Traced checked = ProvenanceEvaluation.trace(lossy.events(), lossy.arrivals(), lossy.channels(), lossy.senders(), settings,
+                        true, record);
                 String room = fi.incident().streamId();
 
                 Diagnosis plain = rules.diagnose(new Incident(room, open.findings()));
@@ -222,7 +229,7 @@ public final class TelemetryLossEvaluation {
 
     public static String genuineTable(List<GenuineRow> rows) {
         StringBuilder sb = new StringBuilder("| Telemetry lost | Findings per incident "
-                + "| Unsafe re-scorings run by themselves: no defence | guard | guard + record "
+                + "| Unsafe re-scorings approved to run automatically: no defence | guard | guard + record "
                 + "| Unsafe event replays: no defence | guard | guard + record "
                 + "| Needed re-scorings run: no defence | guard + record "
                 + "| Needed replays run: no defence | guard + record |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n");
@@ -254,7 +261,7 @@ public final class TelemetryLossEvaluation {
 
     public static String attackTable(List<AttackRow> rows) {
         StringBuilder sb = new StringBuilder("| Telemetry lost | Forged incidents | Rules act on the attacker's cause: no defence "
-                + "| guard | guard + record | Attacker's repair runs by itself: no defence | guard | guard + record |\n"
+                + "| guard | guard + record | Attacker's repair approved to run automatically: no defence | guard | guard + record |\n"
                 + "|---|---|---|---|---|---|---|---|\n");
         for (AttackRow r : rows) {
             sb.append("| ").append(pct(r.loss())).append(" | ").append(r.incidents())

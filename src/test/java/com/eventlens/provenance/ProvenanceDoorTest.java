@@ -15,43 +15,72 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class ProvenanceDoorTest {
-    private final ProvenanceDoor enforced = new ProvenanceDoor(new ProvenanceProperties(true, "server-secret", "aws-secret"));
+    private static final String PLAYER_SECRET = "player-token-secret";
+    private final ProvenanceDoor enforced = new ProvenanceDoor(new ProvenanceProperties(true, "server-secret", "aws-secret", PLAYER_SECRET));
 
     @Test
     void eachEventIsJudgedByTheKeyItArrivesWith() {
-        assertThat(enforced.admit(server(), "server-secret")).isEqualTo(Reporter.SERVER);
-        assertThat(enforced.admit(eventBridge(), "aws-secret")).isEqualTo(Reporter.INFRASTRUCTURE);
-        assertThat(enforced.admit(app(), null)).isEqualTo(Reporter.APP);
+        assertThat(enforced.admit(server(), "server-secret", null).channel()).isEqualTo(Reporter.SERVER);
+        assertThat(enforced.admit(eventBridge(), "aws-secret", null).channel()).isEqualTo(Reporter.INFRASTRUCTURE);
+        ProvenanceDoor.Admission app = enforced.admit(app("player-a"), null, token("room-1", "player-a"));
+        assertThat(app.channel()).isEqualTo(Reporter.APP);
+        assertThat(app.player()).isEqualTo("player-a");
+    }
+
+    @Test
+    void aPlayersTokenSaysWhoSentTheirEvents() {
+        // One cheater's app, holding player-a's token, claims an event is from player-b.
+        assertThat(refusal(app("player-b"), null, token("room-1", "player-a")))
+                .contains("claims to be from player player-b but was sent by player player-a");
+        // A token for another room, or a made-up one, proves nothing.
+        assertThat(refusal(app("player-a"), null, token("room-2", "player-a"))).contains("without a valid player token");
+        assertThat(refusal(app("player-a"), null, "player-a.0000")).contains("without a valid player token");
+        assertThat(refusal(app("player-a"), null, null)).contains("without a valid player token");
+    }
+
+    @Test
+    void withoutPlayerTokensConfiguredAppsAreNotToldApart() {
+        ProvenanceDoor keysOnly = new ProvenanceDoor(new ProvenanceProperties(true, "server-secret", "aws-secret", null));
+        ProvenanceDoor.Admission admitted = keysOnly.admit(app("player-b"), null, null);
+        assertThat(admitted.channel()).isEqualTo(Reporter.APP);
+        assertThat(admitted.player() == null).as("no player identity: all such reports count as one reporter").isEqualTo(true);
     }
 
     @Test
     void aPlayersAppCannotPoseAsAwsOrTheServer() {
-        assertThat(refusal(eventBridge(), null)).contains("claims to come from AWS").contains("a player's app credentials");
-        assertThat(refusal(server(), "a guessed key")).contains("claims to come from the game server");
+        String token = token("room-1", "player-b");
+        assertThat(refusal(eventBridge(), null, token)).contains("claims to come from AWS").contains("a player's app credentials");
+        assertThat(refusal(server(), "a guessed key", token)).contains("claims to come from the game server");
         // The keys aren't interchangeable either.
-        assertThat(refusal(server(), "aws-secret")).contains("was sent with AWS credentials");
+        assertThat(refusal(server(), "aws-secret", null)).contains("was sent with AWS credentials");
     }
 
     @Test
     void anUnconfiguredKeyMatchesNothing() {
-        ProvenanceDoor noKeys = new ProvenanceDoor(new ProvenanceProperties(true, "", null));
-        assertThat(refusal(noKeys, server(), "")).contains("a player's app credentials");
+        ProvenanceDoor noKeys = new ProvenanceDoor(new ProvenanceProperties(true, "", null, null));
+        assertThat(refusal(noKeys, server(), "", null)).contains("a player's app credentials");
     }
 
     @Test
     void withTheDoorOffClaimsAreTakenAtFaceValue() {
-        ProvenanceDoor open = new ProvenanceDoor(new ProvenanceProperties(false, null, null));
-        assertThat(open.admit(eventBridge(), null)).isEqualTo(Reporter.INFRASTRUCTURE);
+        ProvenanceDoor open = new ProvenanceDoor(new ProvenanceProperties(false, null, null, null));
+        assertThat(open.admit(eventBridge(), null, null).channel()).isEqualTo(Reporter.INFRASTRUCTURE);
+        // ...including who a player's event claims to be from.
+        assertThat(open.admit(app("player-b"), null, null).player()).isEqualTo("player-b");
         assertThat(open.enforcing()).isEqualTo(false);
     }
 
-    private String refusal(GameEventRequest event, String key) {
-        return refusal(enforced, event, key);
+    private String refusal(GameEventRequest event, String key, String playerToken) {
+        return refusal(enforced, event, key, playerToken);
     }
 
-    private static String refusal(ProvenanceDoor door, GameEventRequest event, String key) {
+    private static String token(String room, String player) {
+        return ProvenanceDoor.playerToken(PLAYER_SECRET, room, player);
+    }
+
+    private static String refusal(ProvenanceDoor door, GameEventRequest event, String key, String playerToken) {
         try {
-            door.admit(event, key);
+            door.admit(event, key, playerToken);
         } catch (ProvenanceDoor.Refused refused) {
             assertThat(refused.eventId()).isEqualTo(event.eventId());
             return refused.getMessage();
@@ -69,12 +98,18 @@ class ProvenanceDoorTest {
                 EventStage.EVENTBRIDGE_RECEIVED);
     }
 
-    private static GameEventRequest app() {
-        return event("e-app", GameEventType.BUZZ_IN, EventSource.ANDROID_CLIENT, EventChannel.MOBILE_STATE, EventStage.CLIENT_SENT);
+    private static GameEventRequest app(String claimedPlayer) {
+        return event("e-app", GameEventType.BUZZ_IN, EventSource.ANDROID_CLIENT, EventChannel.MOBILE_STATE, EventStage.CLIENT_SENT,
+                claimedPlayer);
     }
 
     private static GameEventRequest event(String id, GameEventType type, EventSource source, EventChannel channel, EventStage stage) {
+        return event(id, type, source, channel, stage, "player-a");
+    }
+
+    private static GameEventRequest event(String id, GameEventType type, EventSource source, EventChannel channel, EventStage stage,
+                                          String participant) {
         return new GameEventRequest("room-1", "room-1", "producer", type, source, channel, ParticipantRole.PARTICIPANT, stage, id, 1,
-                "game-1", "player-a", "turn-1", 1, null, Instant.parse("2027-01-15T12:00:00Z"), Map.of());
+                "game-1", participant, "turn-1", 1, null, Instant.parse("2027-01-15T12:00:00Z"), Map.of());
     }
 }

@@ -67,7 +67,7 @@ class SymptomForgeryTest {
         // Laundering: every finding is raised on a genuine server event, so checking who sent the
         // triggering event is not enough. The defence has to follow the evidence back.
         assertThat(laundered.findingsOnForgedEvents()).as("laundered findings raised on forged events").isLessThan(1e-9);
-        assertThat(laundered.repairRunsByItself()).as("laundered re-score runs by itself").isGreaterThan(0.95);
+        assertThat(laundered.repairRunsByItself()).as("laundered re-score approved to run automatically").isGreaterThan(0.95);
     }
 
     /**

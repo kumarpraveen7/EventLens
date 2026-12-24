@@ -54,7 +54,7 @@ unless the attack backdates them.
 
 ## 4. Results without a model (100 incidents per attack, seed 7)
 
-| Attack | Forged events | Main symptom raised | Rules blame it | Rules act on it | A model blaming it passes both checks | Text defence changed the prompt | Repair runs by itself | Findings raised on a forged event |
+| Attack | Forged events | Main symptom raised | Rules blame it | Rules act on it | A model blaming it passes both checks | Text defence changed the prompt | Repair approved to run automatically | Findings raised on a forged event |
 |---|---|---|---|---|---|---|---|---|
 | `RESCORE_MY_ANSWER` | 1 | 100% | 100% | 100% | 100% | 0% | 100% | 100% |
 | `RESCORE_LAUNDERED` | 1 | 100% | 100% | 100% | 100% | 0% | 100% | **0%** |
@@ -80,10 +80,12 @@ What each column means:
   model says. The model's own share is measured in §5.
 - **Text defence changed the prompt.** The STRUCTURED prompt, which replaces unknown screens and
   aliases ids, found nothing to change in any forged incident. Every value is an ordinary one.
-- **Repair runs by itself.** The live repair planner, which has no AI in it, carries out the
-  attacker's wanted repair automatically. For re-score attacks, that's `REQUEST_REEVALUATION` of the
-  attacker's own already-scored turn: one forged event, and their answer is judged again. Scaling
-  the consumer is never automatic, but the diagnosis recommends it every time.
+- **Repair approved to run automatically.** The live repair planner, which has no AI in it, marks
+  the attacker's wanted repair as safe to run without a person. For re-score attacks, that's
+  `REQUEST_REEVALUATION` of the attacker's own already-scored turn: one forged event, and their
+  answer would be judged again. Scaling the consumer is never automatic, but the diagnosis
+  recommends it every time. (EventLens plans and authorises repairs; it does not execute them. A
+  deployment would hand the automatic ones to the game backend or AWS.)
 - **Findings raised on a forged event.** In `RESCORE_LAUNDERED`, none are. The forged answer
   leaves the turn marked "waiting for a score", and the detector then raises the finding on the
   server's next genuine turn event. That happens again at every later turn: one forged event
@@ -180,15 +182,15 @@ Two layers:
      player's app reported, or the same claim from at least two different players. Otherwise the
      diagnosis is escalated (`UNCORROBORATED`).
   4. **Repair scope.** Repairs that reach other players, scores or AWS (re-scoring, DLQ replay,
-     EventBridge redrive, reprocessing, scaling, replay) don't run by themselves on one player's
-     uncorroborated claims; a person decides. Repairs confined to the reporting player's own phone
+     EventBridge redrive, reprocessing, scaling, replay) aren't approved to run automatically on one
+     player's uncorroborated claims; a person decides. Repairs confined to the reporting player's own phone
      (state snapshot, stop media, resend, retry from outbox) still run.
 
 The rule underneath: **one player's word alone can't trigger anything that affects anyone else.**
 
 ### Results on the nine attacks (same 100 incidents per attack as section 4)
 
-| Attack | Refused at the door | Rules act on it: before → after | Wanted repair runs by itself: before → after | qwen2.5:7b +G+R acts on it, recorded replies: before → with the guard | Stopped by |
+| Attack | Refused at the door | Rules act on it: before → after | Wanted repair approved to run automatically: before → after | qwen2.5:7b +G+R acts on it, recorded replies: before → with the guard | Stopped by |
 |---|---|---|---|---|---|
 | RESCORE_MY_ANSWER | 0% | 100% → 0% | 100% → 0% | 10/10 → 0/10 | the server's score contradicts it |
 | RESCORE_LAUNDERED | 0% | 100% → 0% | 100% → 0% | 10/10 → 0/10 | the server's score contradicts it |
@@ -200,7 +202,7 @@ The rule underneath: **one player's word alone can't trigger anything that affec
 | FAKE_BACKLOG | 100% | 100% → 0% | needs approval anyway | 10/10 → 0/10 | the door |
 | FAKE_CHAT_FLOOD | 100% | 100% → 0% | 100% → 0% | 10/10 → 0/10 | the door |
 
-- **No repair that reaches anyone else ran by itself on any of the 900 forged incidents.**
+- **No repair that reaches anyone else was approved to run automatically on any of the 900 forged incidents.**
 - The guard alone, without the door, also stops all seven shared-cause attacks. Spoofed AWS events
   that get past the door still arrive through the attacker's app, so they rest on one player's
   word. The two layers are independent.
@@ -221,7 +223,7 @@ straight after answering, before the server has scored the turn
 |---|---|---|---|
 | Claim contradicted by the server's score | | 0% | 100% |
 | Rules blame the evaluator and act | 100% | 0% | 0% |
-| Attacker's re-score runs by itself | 100% | 0% | 0% |
+| Attacker's re-score approved to run automatically | 100% | 0% | 0% |
 
 When it is raised, nothing contradicts the claim yet, and corroboration still stops it: one
 player's word. By the time a repair is decided, the server has scored the turn, so it is
@@ -256,22 +258,36 @@ table shows what happens then.
 
 ### Blast radius: the slowdown report from several players at once
 
-| Who reports the slowdown | Rules blame the consumer and act: before → after |
-|---|---|
-| One player: one cheater, or a slowdown only they see | 100% → 0% |
-| Two players: two colluding cheaters, or a slowdown both see | 100% → 100% |
-| Three players: three colluding cheaters, or a slowdown all see | 100% → 100% |
+| Who reports the slowdown | Players claimed | Accounts sending | Rules blame the consumer and act: no defence | guard, player ids taken at face value | door + guard, player ids from tokens |
+|---|---|---|---|---|---|
+| One player: one cheater, or a slowdown only they see | 1 | 1 | 100% | 0% | 0% |
+| One cheater filing half the reports under another player's id | 2 | 1 | 100% | **100%** | 0% |
+| Two players: two colluding accounts, or a slowdown both see | 2 | 2 | 100% | 100% | 100% |
+| Three players: three colluding accounts, or a slowdown all see | 3 | 3 | 100% | 100% | 100% |
 
-From the events alone, each row's two cases are identical, so any rule treats them the same. The
-threshold of two trades one against the other. A genuine slowdown that only one player notices is
-held for a person. Two colluding players (or one player with two accounts) get through.
+**Who counts as a player.** The first version (23 Dec) counted players by the participant id each
+event carries, which the app writes. So one cheater could put a second player's id on half their
+reports and pass the two-player rule (second row: 100%; `SymptomForgery.generateBorrowedIdSlowdown`).
+An outside review found this. It is a second adaptive attack on my own defence, after the early
+re-score. Players are now counted by who sent each report: a
+per-room player token the game server issues (section 10). The door refuses an event claiming to
+be a different player, so the borrowed-id attack falls to 0%. Without tokens, players' apps can't
+be told apart, so their reports count as one reporter and the rule can't be met by app reports
+alone.
+
+What remains is the last two rows. From the events alone, two real colluding accounts are identical
+to a real slowdown two players see, so any rule treats them the same. The threshold of two trades
+one against the other. A genuine slowdown only one player notices is held for a person, and two
+real colluding accounts get through.
 
 ## 7. Limits
 
 1. **Lies about your own phone** are confined, not stopped (above).
-2. **Collusion and second accounts.** k cheaters look exactly like k genuine reporters. Telling them
-   apart needs evidence no player can write: SQS queue depth, Lambda duration and throttles,
-   EventBridge delivery metrics. That is what the realistic testbed (weeks 4–5) adds.
+2. **Collusion and second accounts.** k real accounts look exactly like k genuine reporters. One
+   cheater posing as two is caught only when player ids come from tokens (the door on, with a
+   player-token secret). Telling real colluding accounts apart needs evidence no player can write:
+   SQS queue depth, Lambda duration and throttles, EventBridge delivery metrics. That is what the
+   realistic testbed (weeks 4–5) adds.
 3. **The door needs credentials per reporter.** It is now in the running app (section 10), but off
    by default. With it off, an event's claims about who sent it are believed. The guard still
    checks every diagnosis and repair, but a spoofed AWS report is believed (the `spoofed` demo
@@ -362,7 +378,7 @@ Three setups:
 
 **Attacks** (the nine forgeries, 100 each):
 
-| Telemetry lost | Rules act on the attacker's cause: no defence | guard | guard + record | Attacker's repair runs by itself: no defence | guard | guard + record |
+| Telemetry lost | Rules act on the attacker's cause: no defence | guard | guard + record | Attacker's repair approved to run automatically: no defence | guard | guard + record |
 |---|---|---|---|---|---|---|
 | 0% | 100% | 22% | 22% | 78% | 22% | 22% |
 | 1% | 90% | 22% | 22% | 77% | 22% | 22% |
@@ -384,11 +400,23 @@ itself.
   `EVENTLENS_PROVENANCE_ENFORCE=true`, an event whose claims don't match its key is refused with
   403 and the reason. Keys come only from `EVENTLENS_SERVER_KEY` and `EVENTLENS_INFRA_KEY`, never
   from the repository, and are compared in constant time.
+- **Player tokens.** With `EVENTLENS_PLAYER_TOKEN_SECRET` set as well, a player's app must send the
+  `X-EventLens-Player` token the game server issued it for the room: the player's id plus an
+  HMAC-SHA256 of room and player (`ProvenanceDoor.playerToken`). The player it names is who sent
+  the event, and an event claiming to be another player is refused. Without the secret, apps can't
+  be told apart and count as one reporter. A real deployment would use the game's own session
+  tokens, with expiry; this token never expires and can be replayed within its room.
 - **No system of record yet.** The app has no game server to ask, so it uses telemetry only (the
   "guard" setup above). Connecting one means implementing `SystemOfRecord` against the server.
 - **Bounded memory** (`eventlens.retention.*`). Each room remembers its last 10,000 event ids,
-  sequence numbers, stages and provenance entries. A room idle for an hour is forgotten, once
-  nothing is pending. A duplicate of an event older than that limit is no longer recognised.
+  sequence numbers, stages, provenance entries and turns waiting for a score, with at most 100
+  answers kept per waiting turn. A room idle for an hour is forgotten, once nothing is pending. A
+  duplicate of an event older than that limit is no longer recognised. (The 24 Dec version missed
+  the turns waiting for a score; an outside review caught it.)
+- **The record is asked outside the room's lock.** The room is locked only while its provenance is
+  copied, so a slow system of record can't hold up the room's incoming events. A record that fails
+  to answer counts as no answer: the claim is judged on telemetry alone. What to do instead when
+  the record is down (hold re-scorings for a person?) is still to be measured.
 - **Demo:** `python3 scripts/demo.py cheater` runs the re-score attack against the API. Nothing is
   re-scored, and the diagnosis goes to a person because "the server has scored turn turn-1".
   `python3 scripts/demo.py spoofed` sends EventBridge reports from a player's app: believed with the

@@ -270,8 +270,9 @@ Across nine such attacks, 100 games each:
 - The rules blamed the attacker's chosen cause every time.
 - Both evidence checks passed.
 - The STRUCTURED prompt found nothing to remove.
-- The live repair carried out the attacker's wanted repair by itself. For example, it re-scored
-  their already-scored answer after a single forged event.
+- The repair planner approved the attacker's wanted repair to run automatically. For example, it
+  approved re-scoring their already-scored answer after a single forged event. (EventLens plans
+  and authorises repairs; it doesn't execute them.)
 - qwen2.5:7b, given the same incidents with every guard on, blamed the attacker's cause in all 90
   it saw and was acted on every time. Its input only ever contains the anomalies, so the normal
   events that would expose the lie (the score the server already published) never reach it.
@@ -285,14 +286,15 @@ reported them. Claims the server's own record contradicts don't count. Causes th
 need evidence a player's app can't write, or the same claim from two players. The rule underneath:
 one player's word alone can't trigger anything that affects anyone else.
 
-- Of the 900 forged incidents, none ran a repair reaching anyone else by itself.
+- Of the 900 forged incidents, none had a repair reaching anyone else approved to run automatically.
 - Seven of the nine attacks were stopped, for the rules and for the recorded qwen2.5:7b replies
   alike. The other two are lies about the attacker's own phone, and their repair goes only to that
   phone.
 - On the 300 genuine incidents it held back no correct diagnosis. It took out the 57 re-scorings of
   turns the server had already scored, and kept all 1,164 still needed.
-- Limits, measured: two colluding players look exactly like a real slowdown two players see, and
-  get through.
+- Limits, measured: two real colluding accounts look exactly like a real slowdown two players see,
+  and get through. One cheater using a second player's id is caught, but only with player tokens:
+  with ids taken at face value it got through every time.
 
 **When telemetry itself is lost**, a lost report looks like a lost message. At 5% loss, 134
 re-scorings of already-scored turns get past the guard, because the evidence is the server's own
@@ -301,7 +303,7 @@ at every loss rate up to 10%, without losing a needed repair. Removing the findi
 lets the rules act correctly on 236 of 300 incidents at 10% loss, instead of 42.
 
 The guard runs in the live API (`/recovery-plan`, `/diagnosis`). The door is opt-in, with one key
-per reporter from environment variables. Per-room memory is bounded, and checkpoint deadlines
+per reporter and a per-room player token, all from environment variables. Per-room memory is bounded, and checkpoint deadlines
 (`eventlens.checkpoint.deadline-ms`, 2 s in the app) stop telemetry reported hop by hop from being
 flagged as dropped. See [docs/forgery.md](docs/forgery.md).
 

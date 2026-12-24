@@ -10,7 +10,6 @@ import com.eventlens.model.IngestResponse;
 import com.eventlens.model.StreamAnalysis;
 import com.eventlens.provenance.ProvenanceDoor;
 import com.eventlens.provenance.ProvenanceGuard;
-import com.eventlens.provenance.Reporter;
 import com.eventlens.recovery.RecoveryAction;
 import com.eventlens.recovery.RecoveryPlanner;
 import jakarta.validation.Valid;
@@ -50,25 +49,28 @@ public class EventIngestController {
 
     /**
      * Ingests one event. Who sent it is taken from the {@value ProvenanceDoor#KEY_HEADER} header (no
-     * key: a player's app); with eventlens.provenance.enforce on, an event claiming otherwise is refused.
+     * key: a player's app) and, for a player's app, the {@value ProvenanceDoor#PLAYER_HEADER} token.
+     * With eventlens.provenance.enforce on, an event claiming otherwise is refused.
      */
     @PostMapping("/events")
     public IngestResponse ingest(@RequestHeader(value = ProvenanceDoor.KEY_HEADER, required = false) String key,
+                                 @RequestHeader(value = ProvenanceDoor.PLAYER_HEADER, required = false) String playerToken,
                                  @Valid @RequestBody GameEventRequest request) {
-        Reporter channel = door.admit(request, key);
-        List<EventFinding> findings = detector.ingest(request, channel);
+        ProvenanceDoor.Admission sender = door.admit(request, key, playerToken);
+        List<EventFinding> findings = detector.ingest(request, sender.channel(), sender.player());
         return new IngestResponse(request.streamId(), 1, findings);
     }
 
-    /** Ingests a batch from one reporter. If any event is refused at the door, none is ingested. */
+    /** Ingests a batch from one sender. If any event is refused at the door, none is ingested. */
     @PostMapping("/events/batch")
     public IngestResponse ingestBatch(@RequestHeader(value = ProvenanceDoor.KEY_HEADER, required = false) String key,
+                                      @RequestHeader(value = ProvenanceDoor.PLAYER_HEADER, required = false) String playerToken,
                                       @Valid @RequestBody List<@Valid GameEventRequest> requests) {
-        List<Reporter> channels = requests.stream().map(r -> door.admit(r, key)).toList();
+        List<ProvenanceDoor.Admission> senders = requests.stream().map(r -> door.admit(r, key, playerToken)).toList();
         List<EventFinding> findings = new ArrayList<>();
         String streamId = requests.isEmpty() ? "unknown" : requests.get(0).streamId();
         for (int i = 0; i < requests.size(); i++) {
-            findings.addAll(detector.ingest(requests.get(i), channels.get(i)));
+            findings.addAll(detector.ingest(requests.get(i), senders.get(i).channel(), senders.get(i).player()));
         }
         return new IngestResponse(streamId, requests.size(), findings);
     }

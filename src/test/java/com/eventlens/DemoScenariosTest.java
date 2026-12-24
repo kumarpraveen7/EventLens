@@ -59,6 +59,7 @@ class DemoScenariosTest {
     private static final Instant NOW = Instant.parse("2027-01-15T12:00:00Z");
     private static final String SERVER_KEY = "test-server-key";
     private static final String INFRA_KEY = "test-infra-key";
+    private static final String PLAYER_SECRET = "test-player-secret";
 
     private record Run(List<EventFinding> findings, List<FindingProvenance> provenance, int refused) {
     }
@@ -74,7 +75,7 @@ class DemoScenariosTest {
             JsonNode expect = scenario.get("expect");
 
             // The app as it runs by default: the door is off, so events are taken at their word.
-            Run open = run(scenario, streamId, new ProvenanceDoor(new ProvenanceProperties(false, null, null)));
+            Run open = run(scenario, streamId, new ProvenanceDoor(new ProvenanceProperties(false, null, null, null)));
             assertThat(names(open.findings().stream().map(EventFinding::classification).toList()))
                     .as(name + ": findings").isEqualTo(names(expect.get("findings")));
 
@@ -103,7 +104,7 @@ class DemoScenariosTest {
 
             // With the door enforced, each event is judged by the key it was sent with.
             JsonNode door = scenario.has("door") ? scenario.get("door") : null;
-            Run enforced = run(scenario, streamId, new ProvenanceDoor(new ProvenanceProperties(true, SERVER_KEY, INFRA_KEY)));
+            Run enforced = run(scenario, streamId, new ProvenanceDoor(new ProvenanceProperties(true, SERVER_KEY, INFRA_KEY, PLAYER_SECRET)));
             assertThat(enforced.refused()).as(name + ": refused at the door")
                     .isEqualTo(door != null ? door.get("refused").asInt() : 0);
             assertThat(names(enforced.findings().stream().map(EventFinding::classification).toList()))
@@ -130,8 +131,12 @@ class DemoScenariosTest {
                 case INFRASTRUCTURE -> INFRA_KEY;
                 case APP -> null;
             };
+            // A player's app sends the token the game server gave it, for whoever really sent the event.
+            String sentBy = specs.get(i).has("sentByPlayer") ? specs.get(i).get("sentByPlayer").asText() : event.participantId();
+            String playerToken = sender == Reporter.APP && sentBy != null ? ProvenanceDoor.playerToken(PLAYER_SECRET, event.roomId(), sentBy) : null;
             try {
-                findings.addAll(detector.ingest(event, door.admit(event, key)));
+                ProvenanceDoor.Admission admitted = door.admit(event, key, playerToken);
+                findings.addAll(detector.ingest(event, admitted.channel(), admitted.player()));
             } catch (ProvenanceDoor.Refused e) {
                 refused++;
             }
