@@ -86,15 +86,25 @@ public final class ProvenanceGuard {
     }
 
     /**
-     * The repair plan with contradicted repairs removed, and shared repairs that rest on one
-     * player's uncorroborated claims held for a person.
+     * The repair plan with contradicted repairs removed, the parts of a re-scoring or replay that
+     * already happened taken out, and shared repairs that rest on one player's uncorroborated claims
+     * held for a person.
      */
     public List<RecoveryAction> filter(List<RecoveryAction> plan, List<FindingProvenance> provenance) {
         List<RecoveryAction> kept = new ArrayList<>();
-        for (RecoveryAction action : plan) {
+        for (RecoveryAction planned : plan) {
+            RecoveryAction action = planned;
             FindingProvenance p = provenance.stream()
-                    .filter(x -> x.finding().classification() == action.trigger() && x.finding().eventId().equals(action.eventId()))
+                    .filter(x -> x.finding().classification() == planned.trigger() && x.finding().eventId().equals(planned.eventId()))
                     .findFirst().orElse(null);
+            if (p != null && !p.contradicted()) {
+                RecoveryAction trimmed = withoutSettledParts(action, p);
+                if (trimmed.turnIds().isEmpty() && !action.turnIds().isEmpty()
+                        || trimmed.sequences().isEmpty() && !action.sequences().isEmpty()) {
+                    continue; // everything it would repeat has already happened
+                }
+                action = trimmed;
+            }
             if (p == null) {
                 kept.add(action);
             } else if (p.contradicted()) {
@@ -110,6 +120,23 @@ public final class ProvenanceGuard {
             }
         }
         return kept;
+    }
+
+    /** A re-scoring or replay without the turns already scored and the events already applied. */
+    private static RecoveryAction withoutSettledParts(RecoveryAction action, FindingProvenance p) {
+        if (action.type() == RecoveryActionType.REQUEST_REEVALUATION && !p.settledTurns().isEmpty()) {
+            List<String> turns = action.turnIds().stream().filter(t -> !p.settledTurns().contains(t)).toList();
+            return new RecoveryAction(action.type(), action.trigger(), action.streamId(), action.eventId(), action.sequences(),
+                    turns, action.automatic(), action.rationale() + " Not re-scoring " + p.settledTurns()
+                    + ": the server has already scored them.");
+        }
+        if (action.type() == RecoveryActionType.REPLAY_EVENTS && !p.settledSequences().isEmpty()) {
+            List<Long> sequences = action.sequences().stream().filter(q -> !p.settledSequences().contains(q)).toList();
+            return new RecoveryAction(action.type(), action.trigger(), action.streamId(), action.eventId(), sequences,
+                    action.turnIds(), action.automatic(), action.rationale() + " Not replaying " + p.settledSequences()
+                    + ": the server has already applied them.");
+        }
+        return action;
     }
 
     private static Set<String> appsReporting(DropClassification type, List<FindingProvenance> provenance) {

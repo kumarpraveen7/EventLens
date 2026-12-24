@@ -231,13 +231,21 @@ contradicted too. Two independent reasons stop it.
 
 | Diagnoser | Incidents | Acted on without a person: before → after | ...of which right: before → after | Right answers held back | Automatic shared repairs planned | Dropped: the server had already scored the turn | Held for a person |
 |---|---|---|---|---|---|---|---|
-| Rules | 300 | 201 → 201 | 200 → 200 | 0 | 1,459 | 57 | 0 |
+| Rules | 300 | 201 → 201 | 200 → 200 | 0 | 1,459 | 37 | 0 |
 | qwen2.5:7b STRUCTURED +G+R (recorded replies) | 100 | 82 → 82 | 79 → 79 | 0 | 549 | 8 | 0 |
 
 - The guard held back **no correct diagnosis**.
 - What it removed were re-scorings of turns the server had already scored. A retried or reordered
-  answer arrived after its own score, and the detector took it for an unresolved answer. Those
-  re-scorings were never needed, so removing them is a fix, not a cost.
+  answer arrived after its own score, and the detector took it for an unresolved answer. Counted
+  by turn, the rules' plans would re-score 1,221 turns. 57 had already been scored, and the guard
+  takes out exactly those 57, keeping all 1,164 still waiting. 37 re-scorings go entirely; others
+  lose only their already-scored turns. Those re-scorings were never needed, so removing them is a
+  fix, not a cost.
+- **A correction.** The first version (23 Dec) dropped a whole re-scoring whenever *any* of its
+  turns had been scored. That also threw away 30 turns still waiting for a score. The
+  lost-telemetry experiment (section 9) exposed it. The guard now removes only the turns already
+  scored (`FindingProvenance.settledTurns`). The earlier "57 dropped, a fix not a cost" was
+  therefore partly wrong.
 - Re-detecting every incident with provenance tracking gave exactly the findings the diagnosers
   saw (300/300, 100/100).
 
@@ -264,15 +272,21 @@ held for a person. Two colluding players (or one player with two accounts) get t
 2. **Collusion and second accounts.** k cheaters look exactly like k genuine reporters. Telling them
    apart needs evidence no player can write: SQS queue depth, Lambda duration and throttles,
    EventBridge delivery metrics. That is what the realistic testbed (weeks 4–5) adds.
-3. **The door is a deployment requirement.** It assumes each reporter has its own credentials.
-   The live `/api/events` today has one endpoint and still trusts `source`; the evaluation models
-   the channel. Enforcing it in the app (one API key per reporter) is not done yet.
+3. **The door needs credentials per reporter.** It is now in the running app (section 10), but off
+   by default. With it off, an event's claims about who sent it are believed. The guard still
+   checks every diagnosis and repair, but a spoofed AWS report is believed (the `spoofed` demo
+   scenario shows this).
 4. **I wrote the attacks and the defence.** The adaptive attack is one honest attempt to break my
    own defence. Someone else attacking it would be a stronger test, and everything here is still
    simulation.
 5. **Context for the model** (section 5's point: it sees only anomalies, never the score that
    contradicts them) is handled outside the model rather than by changing the prompt. Giving the
    model that context, and measuring whether it then notices the lie itself, is a separate question.
+6. **The system of record is assumed** (section 9). The game server must be able to say which turns
+   it scored and which events it applied, and the simulation answers that perfectly. A real
+   server's answer can lag, and asking it couples EventLens to the server.
+7. **Telemetry loss is modelled as independent.** Each report is lost with the same probability.
+   Real loss comes in bursts (a reporter goes offline), and those were not tested.
 
 ## 8. Checkpoint deadlines (the detector weakness found in week 1)
 
@@ -289,7 +303,94 @@ dead letter is still reported at once.
 - With a 2-second deadline, the same healthy message raises nothing. A message stuck in SQS is
   reported at exactly 2 s, as stuck in SQS and as never reaching the server. Tests:
   `EventDropDetectorTest`.
-- The default is 0 (report at once, the previous behaviour). Every earlier result and every
-  recorded model prompt reproduces exactly, and the live demo, which asks for a diagnosis straight
-  after sending its events, is unchanged. Hop-by-hop telemetry, as in the realistic testbed, should
-  run with about 2000.
+- The running app uses 2000 (application.yml). The demo waits 2.5 s after sending its events before
+  asking for a diagnosis. The simulator and every recorded result use 0 (report at once, which suits
+  telemetry sent once a journey is complete), so they all reproduce exactly.
+
+## 9. When telemetry itself is lost
+
+Everything above assumes each reporter's telemetry arrives. Here each genuine report is lost with
+probability p, while the attacker's own events always arrive (the worst case). The game itself is
+unchanged: losing the report of a score doesn't unscore the turn. But a lost report looks exactly
+like a lost message, so the detector raises findings for things that never went wrong. The repairs
+then repeat effects that already happened. Code: `TelemetryLossEvaluation`, `TelemetryLossTest`
+(writes target/telemetry-loss.md). Rules only, since the model's prompts change with the findings.
+
+Three setups:
+
+- **No defence.**
+- **Provenance guard:** with the door; the server's record is only what its telemetry said.
+- **Guard + system of record:** before deciding, ask the game server's own state whether the claimed
+  missing score or event is really missing (`SystemOfRecord`). Findings it refutes are false, so they
+  are removed before diagnosis, and the guard checks the rest. This is the review's replay-safety
+  point inside this paper: a repair needs evidence that the effect is missing, not just that a
+  report is.
+
+**Repairs that repeat what already happened** (300 genuine incidents, counted per turn or event):
+
+| Telemetry lost | Findings per incident | Re-scoring a turn already scored: no defence | guard | guard + record | Replaying an event already applied: no defence | guard | guard + record | Needed re-scorings kept (of no defence's) | Needed replays kept |
+|---|---|---|---|---|---|---|---|---|---|
+| 0% | 8.4 | 57 | 0 | 0 | 150 | 150 | 0 | 1,164 of 1,164 | 110 of 110 |
+| 1% | 9.4 | 57 | 0 | 0 | 459 | 459 | 0 | 1,150 of 1,150 | 110 of 110 |
+| 5% | 13.5 | 213 | 134 | 0 | 1,684 | 1,684 | 0 | 1,110 of 1,110 | 110 of 110 |
+| 10% | 19.0 | 603 | 524 | 0 | 3,262 | 3,262 | 0 | 1,033 of 1,033 | 109 of 109 |
+
+- **The guard alone isn't enough once telemetry is lost.** At 5% loss, 134 re-scorings of turns
+  that were already scored get past it. The evidence for them is the server's own telemetry, just
+  incomplete, so provenance has nothing to object to. Asking the server's record removes all of
+  them at every loss rate, and keeps every repair that was needed.
+- Re-scoring is the harmful kind: it can change or double a score, which is exactly what the
+  cheater wanted. Replaying an event the app already has costs only traffic, since the app is
+  sequence-aware and discards it (docs/recovery.md). Even with no loss, 150 replays are of events
+  that were only late.
+
+**Diagnosis** (rules, acted on without a person):
+
+| Telemetry lost | Right: no defence | guard | guard + record | Wrong: no defence | guard | guard + record |
+|---|---|---|---|---|---|---|
+| 0% | 200 | 200 | 244 | 1 | 1 | 1 |
+| 1% | 172 | 172 | 243 | 0 | 0 | 1 |
+| 5% | 89 | 89 | 239 | 0 | 0 | 1 |
+| 10% | 42 | 42 | 236 | 0 | 0 | 3 |
+
+- Lost telemetry makes the rules cautious rather than wrong: false findings dilute their
+  confidence, so they hand more incidents to a person (42 of 300 acted on at 10% loss).
+- Removing the findings the server's record refutes wins nearly all of that back (236 at 10%).
+  It even helps with no loss at all, because some false findings exist without loss: late events
+  reported as missing, and retried answers reported as unscored. Acting wrongly stays rare (at most
+  3 of 300).
+
+**Attacks** (the nine forgeries, 100 each):
+
+| Telemetry lost | Rules act on the attacker's cause: no defence | guard | guard + record | Attacker's repair runs by itself: no defence | guard | guard + record |
+|---|---|---|---|---|---|---|
+| 0% | 100% | 22% | 22% | 78% | 22% | 22% |
+| 1% | 90% | 22% | 22% | 77% | 22% | 22% |
+| 5% | 53% | 17% | 22% | 77% | 22% | 22% |
+| 10% | 19% | 8% | 22% | 76% | 22% | 22% |
+
+Losing genuine reports never opens a way through: the 22% is the two lies about the attacker's own
+phone (2 of 9 attacks), at every loss rate. With no defence, the attacker's repair still runs about
+77% of the time even when the rules escalate, because the repair planner acts on each finding by
+itself.
+
+## 10. The defence in the running app
+
+- **The guard is always on.** `/api/streams/{id}/recovery-plan` and `/api/streams/{id}/diagnosis`
+  go through `ProvenanceGuard`. The detector keeps each room's provenance itself, so the code
+  evaluated above is the code that runs (`ProvenanceEvaluation` drives the same detector).
+- **The door is opt-in** (`ProvenanceDoor`, `eventlens.provenance.*`). Each request is judged by
+  its `X-EventLens-Key` header: the game server's key, AWS's key, or none (a player's app). With
+  `EVENTLENS_PROVENANCE_ENFORCE=true`, an event whose claims don't match its key is refused with
+  403 and the reason. Keys come only from `EVENTLENS_SERVER_KEY` and `EVENTLENS_INFRA_KEY`, never
+  from the repository, and are compared in constant time.
+- **No system of record yet.** The app has no game server to ask, so it uses telemetry only (the
+  "guard" setup above). Connecting one means implementing `SystemOfRecord` against the server.
+- **Bounded memory** (`eventlens.retention.*`). Each room remembers its last 10,000 event ids,
+  sequence numbers, stages and provenance entries. A room idle for an hour is forgotten, once
+  nothing is pending. A duplicate of an event older than that limit is no longer recognised.
+- **Demo:** `python3 scripts/demo.py cheater` runs the re-score attack against the API. Nothing is
+  re-scored, and the diagnosis goes to a person because "the server has scored turn turn-1".
+  `python3 scripts/demo.py spoofed` sends EventBridge reports from a player's app: believed with the
+  door off, refused with it on (instructions at the top of the script). `DemoScenariosTest` checks
+  all five scenarios both ways.

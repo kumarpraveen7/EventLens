@@ -14,10 +14,25 @@ import java.util.stream.Collectors;
  * @param claim         the events whose content the finding asserts. Usually just the trigger; for
  *                      "a new turn started while an answer was unresolved", the answers that left
  *                      turns unresolved, since the turn event only noticed them
- * @param contradiction if the server's own record contradicts the claim, why (otherwise null), e.g.
- *                      "turn T was already scored by the server"
+ * @param contradiction if the server's own record contradicts the whole claim, why (otherwise null),
+ *                      e.g. "the server has scored turn T"
+ * @param settledTurns  turns the finding says are waiting for a score that the server has scored.
+ *                      All of them means the claim is contradicted; some of them means only those
+ *                      turns must not be re-scored
+ * @param settledSequences missing events the finding names that the server has applied
  */
-public record FindingProvenance(EventFinding finding, Evidence trigger, List<Evidence> claim, String contradiction) {
+public record FindingProvenance(EventFinding finding, Evidence trigger, List<Evidence> claim, String contradiction,
+                                Set<String> settledTurns, Set<Long> settledSequences) {
+
+    public FindingProvenance {
+        settledTurns = settledTurns == null ? Set.of() : Set.copyOf(settledTurns);
+        settledSequences = settledSequences == null ? Set.of() : Set.copyOf(settledSequences);
+    }
+
+    /** No part of the claim settled. */
+    public FindingProvenance(EventFinding finding, Evidence trigger, List<Evidence> claim) {
+        this(finding, trigger, claim, null, Set.of(), Set.of());
+    }
 
     /** One event behind a finding, and who reported it. */
     public record Evidence(String eventId, Reporter reporter, String participantId) {

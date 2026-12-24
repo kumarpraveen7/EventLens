@@ -6,9 +6,10 @@ import org.springframework.stereotype.Component;
 /**
  * Periodically declares suspected sequence gaps whose reorder window has expired, and lifecycle
  * stages still missing at their checkpoint deadline. Without this, a gap or drop at the tail of a
- * stream — where no later event ever arrives to trigger the check — would never be reported. With
- * eventlens.reorder-window-ms=0 and eventlens.checkpoint.deadline-ms=0 nothing is ever pending and
- * this is a no-op.
+ * stream — where no later event ever arrives to trigger the check — would never be reported.
+ *
+ * <p>It also forgets rooms that have been idle longer than eventlens.retention.idle-stream-ttl-ms,
+ * after declaring what they still had pending, so memory stays bounded.
  */
 @Component
 public class PendingGapSweeper {
@@ -21,5 +22,6 @@ public class PendingGapSweeper {
     @Scheduled(fixedDelayString = "${eventlens.gap-sweep-interval-ms:100}")
     public void sweep() {
         detector.expirePendingGaps();
+        detector.evictIdleStreams(java.time.Instant.now());
     }
 }

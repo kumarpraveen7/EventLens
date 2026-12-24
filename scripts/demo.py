@@ -8,15 +8,25 @@ or, to diagnose with a local language model instead of the rules:
 
 Then, in another terminal:
     python3 scripts/demo.py                  # all scenarios
-    python3 scripts/demo.py backgrounded     # one scenario: backgrounded, evaluator or pipeline
+    python3 scripts/demo.py cheater          # one: backgrounded, evaluator, pipeline, cheater or spoofed
 
-For each scenario it posts the events to /api/events/batch, then prints what the detector found, the
-repair plan (/recovery-plan) and the root-cause diagnosis (/diagnosis). The scenarios live in
-scripts/demo-scenarios.json; DemoScenariosTest checks they still produce what they claim.
-Standard library only.
+For each scenario it posts the events to /api/events one at a time, as each reporter would, waits
+for the 2 s checkpoint deadline, then prints what the detector found, the repair plan
+(/recovery-plan) and the root-cause diagnosis (/diagnosis), both checked by the provenance guard.
+The last two scenarios are attacks: a cheating player's app forging evidence.
+
+To see the provenance door refuse the spoofed scenario, start the app with it enforced, and give the
+demo the same keys so it can send the server's and AWS's events with them (pick your own secrets):
+    export EVENTLENS_SERVER_KEY=some-secret EVENTLENS_INFRA_KEY=another-secret
+    EVENTLENS_PROVENANCE_ENFORCE=true mvn spring-boot:run
+    python3 scripts/demo.py spoofed          # in a terminal with the same two keys exported
+
+The scenarios live in scripts/demo-scenarios.json; DemoScenariosTest checks they still produce what
+they claim. Standard library only.
 """
 import argparse
 import json
+import os
 import sys
 import time
 import urllib.error
@@ -25,12 +35,31 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 SCENARIOS = Path(__file__).with_name("demo-scenarios.json")
+CHECKPOINT_WAIT_S = 2.5  # the app's eventlens.checkpoint.deadline-ms is 2000
+
+# Mirrors com.eventlens.provenance.Reporter.impliedBy: who an event claims to come from.
+INFRASTRUCTURE_STAGES = {"EVENTBRIDGE_RECEIVED", "SQS_ENQUEUED", "LAMBDA_STARTED", "LAMBDA_COMPLETED", "DLQ_WRITTEN"}
+SERVER_STAGES = {"SERVER_RECEIVED", "SERVER_PROCESSED", "ACK_SENT"}
+INFRASTRUCTURE_SOURCES = {"IVS_EVENTBRIDGE", "IVS_STAGE", "IVS_CHAT", "LAMBDA_CONSUMER", "SQS_DLQ_REPROCESSOR"}
+KEYS = {"SERVER": os.environ.get("EVENTLENS_SERVER_KEY"), "INFRASTRUCTURE": os.environ.get("EVENTLENS_INFRA_KEY"), "APP": None}
 
 
-def call(base, path, body=None, timeout=200):
+def claimed_reporter(event):
+    if event["stage"] in INFRASTRUCTURE_STAGES:
+        return "INFRASTRUCTURE"
+    if event["stage"] in SERVER_STAGES or event.get("source") == "BACKEND_MODERATOR":
+        return "SERVER"
+    if event.get("source") in INFRASTRUCTURE_SOURCES:
+        return "INFRASTRUCTURE"
+    return "APP"
+
+
+def call(base, path, body=None, timeout=200, key=None):
     data = None if body is None else json.dumps(body).encode()
-    request = urllib.request.Request(base + path, data=data, method="POST" if body is not None else "GET",
-                                     headers={"Content-Type": "application/json"})
+    headers = {"Content-Type": "application/json"}
+    if key:
+        headers["X-EventLens-Key"] = key
+    request = urllib.request.Request(base + path, data=data, method="POST" if body is not None else "GET", headers=headers)
     with urllib.request.urlopen(request, timeout=timeout) as response:
         return json.loads(response.read().decode())
 
@@ -41,6 +70,7 @@ def build_events(scenario, stream_id):
     events = []
     for i, spec in enumerate(scenario["events"]):
         event = dict(spec)
+        event.pop("sentBy", None)
         player_event = event.get("source") in ("ANDROID_CLIENT", "IOS_CLIENT")
         event.setdefault("streamId", stream_id)
         event.setdefault("roomId", stream_id)
@@ -68,13 +98,37 @@ def run(base, scenario):
     print("=" * 78)
 
     events = build_events(scenario, stream_id)
-    ingested = call(base, "/api/events/batch", events)
-    print("\nSent %d events. The detector found:" % ingested["acceptedEvents"])
-    for f in ingested["findings"]:
+    accepted = refused = 0
+    hinted = False
+    for spec, event in zip(scenario["events"], events):
+        # Each event goes with the credentials of whoever really sends it: for the attacks, the
+        # cheating player's app, whatever the event claims.
+        sender = spec.get("sentBy", claimed_reporter(event))
+        try:
+            call(base, "/api/events", event, key=KEYS[sender])
+            accepted += 1
+        except urllib.error.HTTPError as e:
+            if e.code != 403:
+                raise
+            refused += 1
+            print("  Refused at the door: " + short(json.loads(e.read().decode()).get("reason", ""), 160))
+            if "sentBy" not in spec and KEYS[sender] is None and sender != "APP" and not hinted:
+                hinted = True
+                print("  (The app is enforcing the door, but this terminal has no EVENTLENS_SERVER_KEY /\n"
+                      "   EVENTLENS_INFRA_KEY exported, so even genuine server and AWS events are refused.)")
+    print("\nSent %d events, %d refused. Waiting %.1f s: a message only counts as stuck once the checkpoint deadline passes."
+          % (accepted, refused, CHECKPOINT_WAIT_S))
+    time.sleep(CHECKPOINT_WAIT_S)
+    found = list(reversed(call(base, "/api/streams/%s/analysis" % stream_id)["recentFindings"]))
+    print("The detector found:" if found else "The detector found nothing.")
+    for f in found:
         print("  - %-26s %-8s %s" % (f["classification"], f["severity"], short(f["reason"], 70)))
+    if scenario.get("door") and refused == 0:
+        print("\n  The door is off, so these spoofed reports were believed. Start the app with\n"
+              "  EVENTLENS_PROVENANCE_ENFORCE=true and keys (see the top of this script) to see them refused.")
 
     plan = call(base, "/api/streams/%s/recovery-plan" % stream_id)
-    print("\nRepair plan:")
+    print("\nRepair plan:" if plan else "\nRepair plan: nothing to repair.")
     for a in plan:
         target = ""
         if a.get("sequences"):
@@ -99,16 +153,18 @@ def run(base, scenario):
     else:
         print("  -> Passed every check: safe to act on automatically.")
 
-    expected = scenario.get("expect", {}).get("rootCause")
-    if expected:
-        verdict = "matches" if d["rootCause"] == expected else "DOES NOT match"
-        print("\n  The true cause is %s; the diagnosis %s it." % (expected, verdict))
+    truth = scenario.get("truth", "")
+    if truth.startswith("none"):
+        print("\n  What really happened: " + truth[len("none: "):] + ".")
+    elif truth:
+        verdict = "matches" if d["rootCause"] == truth else "DOES NOT match"
+        print("\n  The true cause is %s; the diagnosis %s it." % (truth, verdict))
     print()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("scenario", nargs="?", default="all", help="backgrounded, evaluator, pipeline or all")
+    parser.add_argument("scenario", nargs="?", default="all", help="backgrounded, evaluator, pipeline, cheater, spoofed or all")
     parser.add_argument("--url", default="http://localhost:8080", help="where the app is running")
     args = parser.parse_args()
 

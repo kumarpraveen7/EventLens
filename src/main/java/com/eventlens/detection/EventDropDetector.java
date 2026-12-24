@@ -2,6 +2,7 @@ package com.eventlens.detection;
 
 import com.eventlens.config.CheckpointProperties;
 import com.eventlens.config.EventLensProperties;
+import com.eventlens.config.RetentionProperties;
 import com.eventlens.model.DropClassification;
 import com.eventlens.model.EventChannel;
 import com.eventlens.model.EventFinding;
@@ -12,6 +13,10 @@ import com.eventlens.model.GameEventRequest;
 import com.eventlens.model.GameEventType;
 import com.eventlens.model.ParticipantRole;
 import com.eventlens.model.StreamAnalysis;
+import com.eventlens.provenance.FindingProvenance;
+import com.eventlens.provenance.ProvenanceTracker;
+import com.eventlens.provenance.Reporter;
+import com.eventlens.provenance.SystemOfRecord;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
@@ -32,6 +37,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 
 @Service
 public class EventDropDetector {
@@ -39,11 +45,14 @@ public class EventDropDetector {
     private final SuggestionCatalog suggestions;
     private final Clock clock;
     private final long checkpointDeadlineMs;
+    private final RetentionProperties retention;
+    private final Function<String, SystemOfRecord> records;
     private final Map<String, StreamState> streams = new ConcurrentHashMap<>();
 
     @Autowired
-    public EventDropDetector(EventLensProperties properties, SuggestionCatalog suggestions, CheckpointProperties checkpoint) {
-        this(properties, suggestions, Clock.systemUTC(), checkpoint.deadlineMs());
+    public EventDropDetector(EventLensProperties properties, SuggestionCatalog suggestions, CheckpointProperties checkpoint,
+                             RetentionProperties retention) {
+        this(properties, suggestions, Clock.systemUTC(), checkpoint.deadlineMs(), retention, streamId -> SystemOfRecord.NONE);
     }
 
     public EventDropDetector(EventLensProperties properties, SuggestionCatalog suggestions) {
@@ -59,18 +68,93 @@ public class EventDropDetector {
      *                             next lifecycle stage at once
      */
     public EventDropDetector(EventLensProperties properties, SuggestionCatalog suggestions, Clock clock, long checkpointDeadlineMs) {
+        this(properties, suggestions, clock, checkpointDeadlineMs, RetentionProperties.DEFAULT, streamId -> SystemOfRecord.NONE);
+    }
+
+    /**
+     * @param retention how much to remember per room, and when to forget an idle room
+     * @param records   the game server's own record for each room, asked before a repair would repeat
+     *                  an effect; {@link SystemOfRecord#NONE} when only telemetry is available
+     */
+    public EventDropDetector(EventLensProperties properties, SuggestionCatalog suggestions, Clock clock, long checkpointDeadlineMs,
+                             RetentionProperties retention, Function<String, SystemOfRecord> records) {
         this.properties = properties;
         this.suggestions = suggestions;
         this.clock = clock;
         this.checkpointDeadlineMs = checkpointDeadlineMs;
+        this.retention = retention;
+        this.records = records;
     }
 
+    /** Ingests an event, taking its own claims about who sent it at face value. */
     public List<EventFinding> ingest(GameEventRequest event) {
-        StreamState state = streams.computeIfAbsent(event.streamId(), ignored -> new StreamState(properties.maxEventsPerStream()));
-        synchronized (state) {
-            return state.record(event, Instant.now(clock), properties.lateEventThresholdMs(),
-                    properties.reorderWindowMs(), checkpointDeadlineMs, suggestions);
+        return ingest(event, Reporter.impliedBy(event));
+    }
+
+    /**
+     * Ingests an event that arrived on {@code channel}: who actually sent it, as established by the
+     * credentials it came with. The channel is recorded with every finding the event leads to.
+     */
+    public List<EventFinding> ingest(GameEventRequest event, Reporter channel) {
+        while (true) {
+            StreamState state = streams.computeIfAbsent(event.streamId(), ignored -> new StreamState(
+                    properties.maxEventsPerStream(), retention.effectiveMaxEventIds(), records.apply(event.streamId())));
+            synchronized (state) {
+                if (state.evicted) {
+                    continue; // forgotten between lookup and lock; start the room afresh
+                }
+                Instant now = Instant.now(clock);
+                List<EventFinding> findings = state.record(event, now, properties.lateEventThresholdMs(),
+                        properties.reorderWindowMs(), checkpointDeadlineMs, suggestions);
+                state.provenance.observe(event, channel, findings);
+                state.lastActivity = now;
+                return findings;
+            }
         }
+    }
+
+    /** Where each of the room's recent findings came from, checked against the server's record as it is now. */
+    public List<FindingProvenance> provenanceFor(String streamId) {
+        StreamState state = streams.get(streamId);
+        if (state == null) {
+            return List.of();
+        }
+        synchronized (state) {
+            return state.provenance.all();
+        }
+    }
+
+    /** As {@link #provenanceFor}, but as it stood when each finding was raised. */
+    public List<FindingProvenance> provenanceAsRaisedFor(String streamId) {
+        StreamState state = streams.get(streamId);
+        if (state == null) {
+            return List.of();
+        }
+        synchronized (state) {
+            return state.provenance.asRaised();
+        }
+    }
+
+    /**
+     * Forgets rooms with no events for the retention's idle time and nothing still pending. Run by
+     * {@link PendingGapSweeper} after it declares expired gaps, so nothing pending is lost.
+     *
+     * @return how many rooms were forgotten
+     */
+    public int evictIdleStreams(Instant now) {
+        long ttl = retention.effectiveIdleTtlMs();
+        int evicted = 0;
+        for (Map.Entry<String, StreamState> entry : streams.entrySet()) {
+            StreamState state = entry.getValue();
+            synchronized (state) {
+                if (state.lastActivity != null && !state.lastActivity.plusMillis(ttl).isAfter(now) && !state.hasPending()) {
+                    state.evicted = true;
+                    streams.remove(entry.getKey(), state);
+                    evicted++;
+                }
+            }
+        }
+        return evicted;
     }
 
     /**
@@ -89,7 +173,9 @@ public class EventDropDetector {
         List<EventFinding> declared = new ArrayList<>();
         for (StreamState state : streams.values()) {
             synchronized (state) {
-                declared.addAll(state.expireGaps(now, suggestions));
+                List<EventFinding> expired = state.expireGaps(now, suggestions);
+                expired.forEach(state.provenance::attribute);
+                declared.addAll(expired);
             }
         }
         return declared;
@@ -115,10 +201,13 @@ public class EventDropDetector {
 
     private static final class StreamState {
         private final int maxFindings;
-        private final Set<String> eventIds = new HashSet<>();
-        private final Set<Long> seenSequences = new HashSet<>();
-        private final Map<String, EnumSet<EventStage>> eventStages = new ConcurrentHashMap<>();
-        private final Map<String, PendingEvaluation> pendingEvaluations = new HashMap<>();
+        /** Lifecycle stages seen per event id; an id here has been seen. Oldest forgotten past the limit. */
+        private final Map<String, EnumSet<EventStage>> eventStages;
+        private final Set<Long> seenSequences;
+        private final Map<String, PendingEvaluation> pendingEvaluations;
+        private final ProvenanceTracker provenance;
+        private Instant lastActivity;
+        private boolean evicted;
         private final Deque<EventFinding> recentFindings = new ArrayDeque<>();
         private final List<PendingGap> pendingGaps = new ArrayList<>();
         private final List<PendingCheckpoint> pendingCheckpoints = new ArrayList<>();
@@ -138,8 +227,26 @@ public class EventDropDetector {
         private boolean roundLeaderboardOpen;
         private boolean gameEnded;
 
-        private StreamState(int maxFindings) {
+        private StreamState(int maxFindings, int maxEventIds, SystemOfRecord record) {
             this.maxFindings = Math.max(1, maxFindings);
+            this.eventStages = bounded(maxEventIds);
+            this.seenSequences = Collections.newSetFromMap(bounded(maxEventIds));
+            this.pendingEvaluations = bounded(maxEventIds);
+            this.provenance = new ProvenanceTracker(record, maxEventIds);
+        }
+
+        /** An insertion-ordered map that forgets its oldest entry beyond {@code limit}. */
+        private static <K, V> Map<K, V> bounded(int limit) {
+            return new LinkedHashMap<>(16, 0.75f, false) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<K, V> eldest) {
+                    return size() > limit;
+                }
+            };
+        }
+
+        private boolean hasPending() {
+            return !pendingGaps.isEmpty() || !pendingCheckpoints.isEmpty();
         }
 
         private List<EventFinding> record(
@@ -156,8 +263,8 @@ public class EventDropDetector {
             totalEventsSeen++;
             List<EventFinding> findings = new ArrayList<>();
 
-            if (!eventIds.add(event.eventId())) {
-                EnumSet<EventStage> stages = eventStages.computeIfAbsent(event.eventId(), ignored -> EnumSet.noneOf(EventStage.class));
+            if (eventStages.containsKey(event.eventId())) {
+                EnumSet<EventStage> stages = eventStages.get(event.eventId());
                 if (stages.contains(event.stage())) {
                     duplicateEvents++;
                     findings.add(finding(event, receivedAt, DropClassification.DUPLICATE_EVENT, EventSeverity.WARNING,

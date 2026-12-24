@@ -8,19 +8,27 @@ import com.eventlens.model.EventFinding;
 import com.eventlens.model.GameEventRequest;
 import com.eventlens.model.IngestResponse;
 import com.eventlens.model.StreamAnalysis;
+import com.eventlens.provenance.ProvenanceDoor;
+import com.eventlens.provenance.ProvenanceGuard;
+import com.eventlens.provenance.Reporter;
 import com.eventlens.recovery.RecoveryAction;
 import com.eventlens.recovery.RecoveryPlanner;
 import jakarta.validation.Valid;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.validation.annotation.Validated;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 @Validated
 @RestController
@@ -29,28 +37,45 @@ public class EventIngestController {
     private final EventDropDetector detector;
     private final RecoveryPlanner recoveryPlanner;
     private final DiagnosisService diagnosisService;
+    private final ProvenanceDoor door;
+    private final ProvenanceGuard guard = new ProvenanceGuard();
 
     public EventIngestController(EventDropDetector detector, RecoveryPlanner recoveryPlanner,
-                                 DiagnosisService diagnosisService) {
+                                 DiagnosisService diagnosisService, ProvenanceDoor door) {
         this.detector = detector;
         this.recoveryPlanner = recoveryPlanner;
         this.diagnosisService = diagnosisService;
+        this.door = door;
     }
 
+    /**
+     * Ingests one event. Who sent it is taken from the {@value ProvenanceDoor#KEY_HEADER} header (no
+     * key: a player's app); with eventlens.provenance.enforce on, an event claiming otherwise is refused.
+     */
     @PostMapping("/events")
-    public IngestResponse ingest(@Valid @RequestBody GameEventRequest request) {
-        List<EventFinding> findings = detector.ingest(request);
+    public IngestResponse ingest(@RequestHeader(value = ProvenanceDoor.KEY_HEADER, required = false) String key,
+                                 @Valid @RequestBody GameEventRequest request) {
+        Reporter channel = door.admit(request, key);
+        List<EventFinding> findings = detector.ingest(request, channel);
         return new IngestResponse(request.streamId(), 1, findings);
     }
 
+    /** Ingests a batch from one reporter. If any event is refused at the door, none is ingested. */
     @PostMapping("/events/batch")
-    public IngestResponse ingestBatch(@Valid @RequestBody List<@Valid GameEventRequest> requests) {
+    public IngestResponse ingestBatch(@RequestHeader(value = ProvenanceDoor.KEY_HEADER, required = false) String key,
+                                      @Valid @RequestBody List<@Valid GameEventRequest> requests) {
+        List<Reporter> channels = requests.stream().map(r -> door.admit(r, key)).toList();
         List<EventFinding> findings = new ArrayList<>();
         String streamId = requests.isEmpty() ? "unknown" : requests.get(0).streamId();
-        for (GameEventRequest request : requests) {
-            findings.addAll(detector.ingest(request));
+        for (int i = 0; i < requests.size(); i++) {
+            findings.addAll(detector.ingest(requests.get(i), channels.get(i)));
         }
         return new IngestResponse(streamId, requests.size(), findings);
+    }
+
+    @ExceptionHandler(ProvenanceDoor.Refused.class)
+    public ResponseEntity<Map<String, String>> refused(ProvenanceDoor.Refused refused) {
+        return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("refused", refused.eventId(), "reason", refused.getMessage()));
     }
 
     @GetMapping("/streams")
@@ -63,18 +88,25 @@ public class EventIngestController {
         return detector.analysisFor(streamId);
     }
 
-    /** The repair each of the stream's recent findings calls for, most recent first. */
+    /**
+     * The repair each of the stream's recent findings calls for, most recent first, checked against
+     * where the evidence came from: nothing the server's record contradicts, nothing that repeats what
+     * already happened, and nothing affecting other players on one player's word alone.
+     */
     @GetMapping("/streams/{streamId}/recovery-plan")
     public List<RecoveryAction> recoveryPlan(@PathVariable String streamId) {
-        return recoveryPlanner.planFor(detector.analysisFor(streamId).recentFindings());
+        return guard.filter(recoveryPlanner.planFor(detector.analysisFor(streamId).recentFindings()),
+                detector.provenanceFor(streamId));
     }
 
     /**
      * Root cause behind the stream's recent findings, explained, with the findings it relied on
-     * (evidence ids F1, F2, ... index the findings ordered by detection time).
+     * (evidence ids F1, F2, ... index the findings ordered by detection time). Escalated to a person
+     * if the server's record contradicts it, or a cause affecting everyone rests on one player's app.
      */
     @GetMapping("/streams/{streamId}/diagnosis")
     public Diagnosis diagnosis(@PathVariable String streamId) {
-        return diagnosisService.diagnose(new Incident(streamId, detector.analysisFor(streamId).recentFindings()));
+        Diagnosis diagnosis = diagnosisService.diagnose(new Incident(streamId, detector.analysisFor(streamId).recentFindings()));
+        return guard.apply(diagnosis, detector.provenanceFor(streamId));
     }
 }

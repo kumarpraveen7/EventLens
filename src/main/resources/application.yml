@@ -16,10 +16,23 @@ eventlens:
   # How often pending gaps are checked against their reorder-window deadline.
   gap-sweep-interval-ms: 100
   checkpoint:
-    # 0 = report "stage X arrived without the next stage" at once (original behaviour; what the demo
-    # scenarios expect). Telemetry reported hop by hop as a message moves through AWS needs a deadline
-    # (about 2000), or every message still in flight is reported as dropped. See docs/forgery.md.
-    deadline-ms: 0
+    # How long a message may sit at one stage (say, in SQS) before the missing next stage is reported
+    # as a drop. Telemetry reported hop by hop needs this, or every message still in flight is reported
+    # as dropped. 0 reports at once (what the simulator uses). See docs/forgery.md section 8.
+    deadline-ms: 2000
+  retention:
+    # Event ids, sequence numbers and lifecycle stages remembered per room, for duplicate detection.
+    max-event-ids-per-stream: 10000
+    # A room with no events for this long is forgotten.
+    idle-stream-ttl-ms: 3600000
+  provenance:
+    # The door: judge each event by the credentials it arrives with (header X-EventLens-Key) and
+    # refuse one whose claims don't match, e.g. a player's app posing as EventBridge. Off by default;
+    # the provenance guard checks every diagnosis and repair either way. Keys come only from the
+    # environment, never from this file. See docs/forgery.md section 9.
+    enforce: ${EVENTLENS_PROVENANCE_ENFORCE:false}
+    server-key: ${EVENTLENS_SERVER_KEY:}
+    infrastructure-key: ${EVENTLENS_INFRA_KEY:}
   diagnosis:
     # Empty = rule-based diagnosis. To diagnose with a language model instead, set a model spec,
     # e.g. ollama:qwen2.5:7b (local, free) or openai:gpt-4o-mini (needs OPENAI_API_KEY).

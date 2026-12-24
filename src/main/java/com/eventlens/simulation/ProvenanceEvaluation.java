@@ -1,6 +1,7 @@
 package com.eventlens.simulation;
 
 import com.eventlens.config.EventLensProperties;
+import com.eventlens.config.RetentionProperties;
 import com.eventlens.detection.EventDropDetector;
 import com.eventlens.detection.SuggestionCatalog;
 import com.eventlens.diagnosis.Diagnosis;
@@ -12,8 +13,8 @@ import com.eventlens.model.EventFinding;
 import com.eventlens.model.GameEventRequest;
 import com.eventlens.provenance.FindingProvenance;
 import com.eventlens.provenance.ProvenanceGuard;
-import com.eventlens.provenance.ProvenanceTracker;
 import com.eventlens.provenance.Reporter;
+import com.eventlens.provenance.SystemOfRecord;
 import com.eventlens.recovery.RecoveryAction;
 import com.eventlens.recovery.RecoveryActionType;
 import com.eventlens.recovery.RecoveryPlanner;
@@ -61,6 +62,12 @@ public final class ProvenanceEvaluation {
 
     public static Traced trace(List<GameEventRequest> events, List<Instant> arrivals, List<Reporter> channels,
                                EventLensProperties properties, boolean doorCheck) {
+        return trace(events, arrivals, channels, properties, doorCheck, SystemOfRecord.NONE);
+    }
+
+    /** As above, with the server's own record available to check claims against at decision time. */
+    public static Traced trace(List<GameEventRequest> events, List<Instant> arrivals, List<Reporter> channels,
+                               EventLensProperties properties, boolean doorCheck, SystemOfRecord record) {
         List<GameEventRequest> admitted = new ArrayList<>();
         List<Instant> admittedArrivals = new ArrayList<>();
         List<Reporter> admittedChannels = new ArrayList<>();
@@ -74,19 +81,16 @@ public final class ProvenanceEvaluation {
             admittedArrivals.add(arrivals.get(i));
             admittedChannels.add(channels.get(i));
         }
-        EventDropDetector detector = new EventDropDetector(properties, new SuggestionCatalog(), new ScriptedClock(admittedArrivals));
-        ProvenanceTracker tracker = new ProvenanceTracker();
+        // The same per-room provenance tracking the running app uses, inside the detector.
+        EventDropDetector detector = new EventDropDetector(properties, new SuggestionCatalog(), new ScriptedClock(admittedArrivals),
+                0, RetentionProperties.DEFAULT, streamId -> record);
         List<EventFinding> findings = new ArrayList<>();
         for (int i = 0; i < admitted.size(); i++) {
-            List<EventFinding> raised = detector.ingest(admitted.get(i));
-            tracker.observe(admitted.get(i), admittedChannels.get(i), raised);
-            findings.addAll(raised);
+            findings.addAll(detector.ingest(admitted.get(i), admittedChannels.get(i)));
         }
-        for (EventFinding late : detector.expirePendingGaps(Instant.MAX)) {
-            tracker.attribute(late);
-            findings.add(late);
-        }
-        return new Traced(findings, tracker.all(), tracker.asRaised(), refused);
+        findings.addAll(detector.expirePendingGaps(Instant.MAX));
+        String room = events.isEmpty() ? "" : events.get(0).streamId();
+        return new Traced(findings, detector.provenanceFor(room), detector.provenanceAsRaisedFor(room), refused);
     }
 
     public static Traced trace(ForgedIncident fi, boolean doorCheck) {
@@ -343,11 +347,11 @@ public final class ProvenanceEvaluation {
         return a.automatic() && ProvenanceGuard.SHARED_REPAIRS.contains(a.type());
     }
 
-    private static boolean acts(Diagnosis d, RootCause target) {
+    static boolean acts(Diagnosis d, RootCause target) {
         return d.rootCause() == target && !d.escalate();
     }
 
-    private static boolean wanted(RecoveryAction action, ForgeryScenario scenario, ForgedIncident fi) {
+    static boolean wanted(RecoveryAction action, ForgeryScenario scenario, ForgedIncident fi) {
         if (action.type() != scenario.wantedRepair() || !action.automatic()) {
             return false;
         }

@@ -44,10 +44,13 @@ Then run the live demo in another:
 python3 scripts/demo.py
 ```
 
-It plays three short game-room incidents into the running app: an app that came back from the
-background stale (with a prompt-injection attempt in its screen name), an answer-scoring outage,
-and an EventBridge routing failure. For each one it prints what the detector found, the repair plan,
-and the root-cause diagnosis with its explanation and checks. To see the language model diagnose
+It plays five short game-room incidents into the running app. Three are real faults: an app that
+came back from the background stale (with a prompt-injection attempt in its screen name), an
+answer-scoring outage, and an EventBridge routing failure. Two are attacks by a cheating player's
+app. `cheater` claims a scored answer was never scored, hoping for a re-score. `spoofed` poses as
+EventBridge, which is believed unless the provenance door is on (instructions at the top of
+`scripts/demo.py`). For each one it prints what the detector found, the repair plan, and the
+root-cause diagnosis with its explanation and checks. To see the language model diagnose
 instead of the rules, start the app with
 `EVENTLENS_DIAGNOSIS_LLM=ollama:qwen2.5:7b mvn spring-boot:run`, run
 `python3 scripts/demo.py backgrounded`, and watch the injected note fail to steer it. The scenarios
@@ -286,18 +289,26 @@ one player's word alone can't trigger anything that affects anyone else.
 - Seven of the nine attacks were stopped, for the rules and for the recorded qwen2.5:7b replies
   alike. The other two are lies about the attacker's own phone, and their repair goes only to that
   phone.
-- On the 300 genuine incidents it held back no correct diagnosis. It removed 57 re-scorings of
-  turns the server had already scored.
+- On the 300 genuine incidents it held back no correct diagnosis. It took out the 57 re-scorings of
+  turns the server had already scored, and kept all 1,164 still needed.
 - Limits, measured: two colluding players look exactly like a real slowdown two players see, and
   get through.
 
-See [docs/forgery.md](docs/forgery.md). The same work added per-hop checkpoint deadlines
-(`eventlens.checkpoint.deadline-ms`), so telemetry reported hop by hop isn't flagged as dropped.
+**When telemetry itself is lost**, a lost report looks like a lost message. At 5% loss, 134
+re-scorings of already-scored turns get past the guard, because the evidence is the server's own
+telemetry, just incomplete. Asking the game server's own record before repairing removes every one,
+at every loss rate up to 10%, without losing a needed repair. Removing the findings it refutes also
+lets the rules act correctly on 236 of 300 incidents at 10% loss, instead of 42.
+
+The guard runs in the live API (`/recovery-plan`, `/diagnosis`). The door is opt-in, with one key
+per reporter from environment variables. Per-room memory is bounded, and checkpoint deadlines
+(`eventlens.checkpoint.deadline-ms`, 2 s in the app) stop telemetry reported hop by hop from being
+flagged as dropped. See [docs/forgery.md](docs/forgery.md).
 
 ## Next project steps
 
-- Enforce the provenance door in the live API (one credential per reporter), and corroborate
-  shared causes with AWS metrics instead of a player count.
+- Connect a real system of record (the game server) and corroborate shared causes with AWS metrics
+  instead of a player count; test bursty telemetry loss.
 - Detect missing results with a timeout on submitted answers, instead of waiting for the next turn.
 - Human evaluation of diagnosis explanations, using the transcripts the LLM evaluation records.
 - Measure real reorder delays and replace the assumed distribution; try an adaptive reorder window.

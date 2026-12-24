@@ -1,6 +1,8 @@
 package com.eventlens.detection;
 
 import com.eventlens.config.EventLensProperties;
+import com.eventlens.config.RetentionProperties;
+import com.eventlens.provenance.SystemOfRecord;
 import com.eventlens.model.DropClassification;
 import com.eventlens.model.EventChannel;
 import com.eventlens.model.EventFinding;
@@ -280,6 +282,44 @@ class EventDropDetectorTest {
         assertThat(withDeadline.ingest(event("msg-1", GameEventType.BUZZ_IN, 1, now, EventStage.DLQ_WRITTEN)))
                 .extracting(EventFinding::classification)
                 .containsExactly(DropClassification.DLQ_RECOVERY_REQUIRED);
+    }
+
+    @Test
+    void aRoomRemembersOnlyItsRecentEvents() {
+        EventDropDetector bounded = boundedDetector(0);
+        for (int i = 1; i <= 1_000; i++) {
+            assertThat(bounded.ingest(event("evt-" + i, GameEventType.BUZZ_IN, i, now, EventStage.SERVER_PROCESSED)).size()).isEqualTo(0);
+        }
+
+        // A recent event sent again is still recognised, by its id and by its sequence number...
+        assertThat(bounded.ingest(event("evt-990", GameEventType.BUZZ_IN, 990, now, EventStage.SERVER_PROCESSED)))
+                .extracting(EventFinding::classification)
+                .containsExactly(DropClassification.DUPLICATE_EVENT, DropClassification.DUPLICATE_EVENT);
+        // ...one from 1,000 events ago is beyond the 100 remembered: only its lateness is noticed.
+        assertThat(bounded.ingest(event("evt-1", GameEventType.BUZZ_IN, 1, now, EventStage.SERVER_PROCESSED)))
+                .extracting(EventFinding::classification)
+                .containsExactly(DropClassification.OUT_OF_ORDER_EVENT);
+    }
+
+    @Test
+    void anIdleRoomIsForgottenOnceNothingIsPending() {
+        EventDropDetector bounded = boundedDetector(1_000);
+        bounded.ingest(event("evt-1", GameEventType.BUZZ_IN, 1, now, EventStage.SERVER_PROCESSED));
+        bounded.ingest(event("evt-3", GameEventType.BUZZ_IN, 3, now, EventStage.SERVER_PROCESSED)); // gap 2, still in its window
+
+        assertThat(bounded.evictIdleStreams(now.plusSeconds(120))).as("a gap is still pending").isEqualTo(0);
+        assertThat(bounded.expirePendingGaps(now.plusSeconds(120))).extracting(EventFinding::classification)
+                .containsExactly(DropClassification.SEQUENCE_GAP);
+        assertThat(bounded.evictIdleStreams(now.plusMillis(59_999))).as("idle for less than a minute").isEqualTo(0);
+        assertThat(bounded.evictIdleStreams(now.plusSeconds(60))).as("idle for a minute").isEqualTo(1);
+        assertThat(bounded.analysisFor("room-42:player-a").totalEventsSeen()).isEqualTo(0);
+        assertThat(bounded.provenanceFor("room-42:player-a").size()).isEqualTo(0);
+    }
+
+    /** Remembers 100 events per room and forgets a room after a minute idle. */
+    private EventDropDetector boundedDetector(long reorderWindowMs) {
+        return new EventDropDetector(new EventLensProperties(1000, 50, reorderWindowMs), new SuggestionCatalog(),
+                Clock.fixed(now, ZoneOffset.UTC), 0, new RetentionProperties(100, 60_000), streamId -> SystemOfRecord.NONE);
     }
 
     private EventDropDetector checkpointDetector(long deadlineMs) {
