@@ -117,8 +117,11 @@ public final class ProvenanceTracker {
     }
 
     private FindingProvenance delayed(EventFinding finding) {
-        Evidence trigger = lastReportOfEvent.getOrDefault(finding.eventId(),
-                new Evidence(finding.eventId(), Reporter.SERVER, null));
+        Evidence trigger = lastReportOfEvent.get(finding.eventId());
+        if (trigger == null) {
+            // The report it rests on is past the memory limit: don't guess who sent it.
+            return FindingProvenance.unverified(finding, new Evidence(finding.eventId(), Reporter.APP, null));
+        }
         return new FindingProvenance(finding, trigger, List.of(trigger));
     }
 
@@ -169,7 +172,8 @@ public final class ProvenanceTracker {
                         ? "the server's record shows events " + missing + " applied; only the reports of them were lost"
                         : null;
                 yield applied.isEmpty() ? p
-                        : new FindingProvenance(p.finding(), p.trigger(), p.claim(), contradiction, p.settledTurns(), applied);
+                        : new FindingProvenance(p.finding(), p.trigger(), p.claim(), contradiction, p.settledTurns(), applied,
+                        p.incomplete());
             }
             default -> p;
         };
@@ -197,7 +201,8 @@ public final class ProvenanceTracker {
         String contradiction = settled.size() < turns.size() ? null
                 : fromRecord ? "the server's record has a score for turn " + String.join(", ", settled) + "; only the report of it was lost"
                 : "the server has scored turn " + String.join(", ", settled);
-        return new FindingProvenance(p.finding(), p.trigger(), p.claim(), contradiction, settled, p.settledSequences());
+        return new FindingProvenance(p.finding(), p.trigger(), p.claim(), contradiction, settled, p.settledSequences(),
+                p.incomplete());
     }
 
     /** A record that can't answer (unreachable, timed out) counts as no answer. */
@@ -215,15 +220,28 @@ public final class ProvenanceTracker {
         }
         List<String> turns = unresolvedTurnIds(finding);
         boolean noticedByTurnEvent = event.type() == GameEventType.TURN_STARTED || event.type() == GameEventType.TURN_ASSIGNED;
-        List<Evidence> claim = new ArrayList<>();
+        FindingProvenance raised;
         if (noticedByTurnEvent) {
-            turns.forEach(t -> claim.addAll(waitingForScore.getOrDefault(t, List.of())));
-        }
-        if (claim.isEmpty()) {
-            claim.add(trigger);
+            // The claim is the answers that left the turns waiting. If any turn's answers are past the
+            // memory limit, the claim can't be shown, and must not fall back to the server's turn event.
+            List<Evidence> claim = new ArrayList<>();
+            boolean forgotten = false;
+            for (String t : turns) {
+                List<Evidence> answers = waitingForScore.get(t);
+                if (answers == null || answers.isEmpty()) {
+                    forgotten = true;
+                } else {
+                    claim.addAll(answers);
+                }
+            }
+            raised = forgotten || claim.isEmpty()
+                    ? new FindingProvenance(finding, trigger, List.copyOf(claim), null, Set.of(), Set.of(), true)
+                    : new FindingProvenance(finding, trigger, List.copyOf(claim));
+        } else {
+            raised = new FindingProvenance(finding, trigger, List.of(trigger));
         }
         // When raised, only the server's telemetry so far; the record is asked at decision time.
-        return settleTurns(new FindingProvenance(finding, trigger, List.copyOf(claim)), scoredByServer, null);
+        return settleTurns(raised, scoredByServer, null);
     }
 
     /** Mirrors the detector's own bookkeeping of answers awaiting a score. */
@@ -234,6 +252,9 @@ public final class ProvenanceTracker {
             case ANSWER_SUBMITTED, TRANSCRIPT_CHUNK -> {
                 if (turn != null) {
                     List<Evidence> answers = waitingForScore.computeIfAbsent(turn, t -> new ArrayList<>());
+                    // Past the cap, later answers aren't kept. That can't make a claim look more trusted
+                    // than it is: a claim is app-only only if every kept answer came from an app, so
+                    // dropping answers either leaves server evidence (which is real) or leaves it held.
                     if (answers.size() < MAX_EVIDENCE_PER_TURN) {
                         answers.add(evidence);
                     }

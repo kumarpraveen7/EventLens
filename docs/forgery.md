@@ -4,7 +4,7 @@ Prompt injection hides instructions in data. This document is about a different 
 evidence that carries no instructions at all**. A cheating player's app sends a few events that
 are perfectly ordinary in form (known screens, normal-looking ids, plausible timestamps) but
 false. They create the exact symptoms of a root cause the attacker picks, so EventLens blames that
-cause and runs the repair the attacker wants.
+cause and approves the repair the attacker wants to run automatically.
 
 Text defences can't see this, because there is no text to remove. The open question this work
 tests is what can.
@@ -413,6 +413,14 @@ itself.
   answers kept per waiting turn. A room idle for an hour is forgotten, once nothing is pending. A
   duplicate of an event older than that limit is no longer recognised. (The 24 Dec version missed
   the turns waiting for a score; an outside review caught it.)
+- **Past the limit, evidence fails closed.** If the answers behind a "still waiting for a score"
+  claim, or the report behind a late finding, have been forgotten, the finding is marked
+  `incomplete`. It is treated as a player's claim, corroborates nothing, and can't approve a repair
+  that reaches anyone else. Before, it fell back to the server's turn event, or to the server by
+  default, and so looked server-backed. In every evaluation above, the detector and the tracker
+  forget in step, so this never happened there; it is a guard for long-running rooms.
+  Tests: `ProvenanceTrackerTest` (overflow; a slow record doesn't block the room) and
+  `EventIngestControllerTest` (impersonation through the API).
 - **The record is asked outside the room's lock.** The room is locked only while its provenance is
   copied, so a slow system of record can't hold up the room's incoming events. A record that fails
   to answer counts as no answer: the claim is judged on telemetry alone. What to do instead when

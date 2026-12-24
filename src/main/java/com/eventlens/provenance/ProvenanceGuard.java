@@ -110,7 +110,7 @@ public final class ProvenanceGuard {
             } else if (p.contradicted()) {
                 // the server's own record says there is nothing to repair
             } else if (action.automatic() && SHARED_REPAIRS.contains(action.type()) && p.appOnly()
-                    && appsReporting(action.trigger(), provenance).size() < minIndependentApps) {
+                    && (p.incomplete() || appsReporting(action.trigger(), provenance).size() < minIndependentApps)) {
                 kept.add(new RecoveryAction(action.type(), action.trigger(), action.streamId(), action.eventId(),
                         action.sequences(), action.turnIds(), false,
                         action.rationale() + " Held for a person: it rests only on claims from "
@@ -148,6 +148,9 @@ public final class ProvenanceGuard {
     }
 
     private static String describe(Set<String> apps) {
+        if (apps.isEmpty()) {
+            return "evidence past the memory limit, whose reporter can't be shown";
+        }
         return apps.size() == 1 ? "one player's app (" + apps.iterator().next() + ")" : apps.size() + " players' apps " + apps;
     }
 }

@@ -20,9 +20,13 @@ import java.util.stream.Collectors;
  *                      All of them means the claim is contradicted; some of them means only those
  *                      turns must not be re-scored
  * @param settledSequences missing events the finding names that the server has applied
+ * @param incomplete    some of the evidence behind the finding was forgotten (a memory limit), so
+ *                      who reported it can't be shown. Such a finding is treated as unverified: it
+ *                      counts as a player's claim, corroborates nothing, and can't approve a repair
+ *                      that reaches anyone else
  */
 public record FindingProvenance(EventFinding finding, Evidence trigger, List<Evidence> claim, String contradiction,
-                                Set<String> settledTurns, Set<Long> settledSequences) {
+                                Set<String> settledTurns, Set<Long> settledSequences, boolean incomplete) {
 
     public FindingProvenance {
         settledTurns = settledTurns == null ? Set.of() : Set.copyOf(settledTurns);
@@ -31,7 +35,12 @@ public record FindingProvenance(EventFinding finding, Evidence trigger, List<Evi
 
     /** No part of the claim settled. */
     public FindingProvenance(EventFinding finding, Evidence trigger, List<Evidence> claim) {
-        this(finding, trigger, claim, null, Set.of(), Set.of());
+        this(finding, trigger, claim, null, Set.of(), Set.of(), false);
+    }
+
+    /** Evidence that was forgotten: who reported it can't be shown. */
+    public static FindingProvenance unverified(EventFinding finding, Evidence trigger) {
+        return new FindingProvenance(finding, trigger, List.of(), null, Set.of(), Set.of(), true);
     }
 
     /** One event behind a finding, and who reported it. */
@@ -47,13 +56,16 @@ public record FindingProvenance(EventFinding finding, Evidence trigger, List<Evi
         return contradiction != null;
     }
 
-    /** Every claimed event came from a player's app. */
+    /** Every claimed event came from a player's app, or the evidence was forgotten and can't show otherwise. */
     public boolean appOnly() {
-        return !claim.isEmpty() && claim.stream().allMatch(e -> e.reporter() == Reporter.APP);
+        return incomplete || !claim.isEmpty() && claim.stream().allMatch(e -> e.reporter() == Reporter.APP);
     }
 
-    /** Distinct players whose apps made the claim. */
+    /** Distinct players whose apps made the claim. None for forgotten evidence: it corroborates nothing. */
     public Set<String> appReporters() {
+        if (incomplete) {
+            return Set.of();
+        }
         return claim.stream().filter(e -> e.reporter() == Reporter.APP)
                 .map(e -> e.participantId() == null ? "an unidentified app" : e.participantId())
                 .collect(Collectors.toCollection(java.util.TreeSet::new));
