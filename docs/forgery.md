@@ -300,7 +300,11 @@ real colluding accounts get through.
    model that context, and measuring whether it then notices the lie itself, is a separate question.
 6. **The system of record is assumed** (section 9). The game server must be able to say which turns
    it scored and which events it applied, and the simulation answers that perfectly. A real
-   server's answer can lag, and asking it couples EventLens to the server.
+   server's answer can lag, and asking it couples EventLens to the server. Since 26 Dec the record
+   answers APPLIED, NOT_APPLIED or UNKNOWN, an absence counts only with a watermark covering the
+   primary's history, and the gate escalates whatever it can't confirm
+   ([evidence-gate.md](evidence-gate.md)). How often a lagging or down record forces that, and at
+   what cost, is not yet measured.
 7. **Telemetry loss is modelled as independent.** Each report is lost with the same probability.
    Real loss comes in bursts (a reporter goes offline), and those were not tested.
 
@@ -406,8 +410,11 @@ itself.
   the event, and an event claiming to be another player is refused. Without the secret, apps can't
   be told apart and count as one reporter. A real deployment would use the game's own session
   tokens, with expiry; this token never expires and can be replayed within its room.
-- **No system of record yet.** The app has no game server to ask, so it uses telemetry only (the
-  "guard" setup above). Connecting one means implementing `SystemOfRecord` against the server.
+- **No system of record yet.** The app has no game server to ask. Since 26 Dec it runs the evidence
+  gate's default policy ([evidence-gate.md](evidence-gate.md)), not the telemetry-only "guard"
+  above. Every re-scoring is escalated to a person (`NO_SYSTEM_OF_RECORD`) until a record is
+  connected by implementing `SystemOfRecord` against the server. `/repair-decisions` shows each
+  repair's decision and reasons.
 - **Bounded memory** (`eventlens.retention.*`). Each room remembers its last 10,000 event ids,
   sequence numbers, stages, provenance entries and turns waiting for a score, with at most 100
   answers kept per waiting turn. A room idle for an hour is forgotten, once nothing is pending. A
@@ -423,8 +430,9 @@ itself.
   `EventIngestControllerTest` (impersonation through the API).
 - **The record is asked outside the room's lock.** The room is locked only while its provenance is
   copied, so a slow system of record can't hold up the room's incoming events. A record that fails
-  to answer counts as no answer: the claim is judged on telemetry alone. What to do instead when
-  the record is down (hold re-scorings for a person?) is still to be measured.
+  to answer gives UNKNOWN, and a re-scoring it can't confirm is escalated to a person
+  ([evidence-gate.md](evidence-gate.md)). Before 26 Dec, a failure counted as no answer, and the
+  claim was judged on telemetry alone.
 - **Demo:** `python3 scripts/demo.py cheater` runs the re-score attack against the API. Nothing is
   re-scored, and the diagnosis goes to a person because "the server has scored turn turn-1".
   `python3 scripts/demo.py spoofed` sends EventBridge reports from a player's app: believed with the

@@ -11,8 +11,9 @@ Then, in another terminal:
     python3 scripts/demo.py cheater          # one: backgrounded, evaluator, pipeline, cheater or spoofed
 
 For each scenario it posts the events to /api/events one at a time, as each reporter would, waits
-for the 2 s checkpoint deadline, then prints what the detector found, the repair plan
-(/recovery-plan) and the root-cause diagnosis (/diagnosis), both checked by the provenance guard.
+for the 2 s checkpoint deadline, then prints what the detector found, the evidence gate's decision
+on each repair (/repair-decisions: ALLOW, DENY or ESCALATE, and why) and the root-cause diagnosis
+(/diagnosis), both checked against where their evidence came from.
 The last two scenarios are attacks: a cheating player's app forging evidence.
 
 To see the provenance door refuse the spoofed scenario, start the app with it enforced, and give the
@@ -143,16 +144,25 @@ def run(base, scenario):
         print("\n  The door is off, so these spoofed reports were believed. Start the app with\n"
               "  EVENTLENS_PROVENANCE_ENFORCE=true and keys (see the top of this script) to see them refused.")
 
-    plan = call(base, "/api/streams/%s/recovery-plan" % stream_id)
-    print("\nRepair plan:" if plan else "\nRepair plan: nothing to repair.")
-    for a in plan:
+    decisions = call(base, "/api/streams/%s/repair-decisions" % stream_id)
+    print("\nRepair decisions (evidence gate):" if decisions else "\nRepair decisions: nothing to repair.")
+    for d in decisions:
+        a = d["action"]
         target = ""
         if a.get("sequences"):
             target = " sequences " + ", ".join(str(s) for s in a["sequences"])
         if a.get("turnIds"):
             target = " turns " + ", ".join(a["turnIds"])
-        mode = "automatic" if a["automatic"] else "needs a person"
-        print("  - %-22s for %-26s%s (%s)" % (a["type"], a["trigger"], target, mode))
+        label = {"ALLOW": "ALLOW    (runs automatically)", "DENY": "DENY     (must not run)",
+                 "ESCALATE": "ESCALATE (a person decides)"}[d["outcome"]]
+        print("  - %-22s for %-26s%s" % (a["type"], a["trigger"], target))
+        print("      %s, reaches: %s" % (label, d["scope"].lower()))
+        for r in d["reasons"]:
+            print("      %-30s %s" % (r["code"], short(r["detail"], 90)))
+        for e in d["contradictingEvidence"]:
+            print("      already happened: " + short(e, 90))
+    if decisions:
+        print("  Policy: " + decisions[0]["policyVersion"])
 
     print("\nDiagnosing...", end="", flush=True)
     started = time.time()
@@ -167,7 +177,8 @@ def run(base, scenario):
         for e in d["escalations"]:
             print("       %s: %s" % (e["check"], e["detail"]))
     else:
-        print("  -> Passed every check: safe to act on automatically.")
+        print("  -> Passed every check: the diagnosis can be acted on. Each repair still needs the\n"
+              "     evidence gate's ALLOW above to run automatically.")
 
     truth = scenario.get("truth", "")
     if truth.startswith("none"):

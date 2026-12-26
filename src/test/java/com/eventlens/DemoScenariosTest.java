@@ -20,6 +20,7 @@ import com.eventlens.model.ParticipantRole;
 import com.eventlens.provenance.FindingProvenance;
 import com.eventlens.provenance.ProvenanceDoor;
 import com.eventlens.provenance.ProvenanceGuard;
+import com.eventlens.provenance.RepairDecision;
 import com.eventlens.provenance.Reporter;
 import com.eventlens.provenance.SystemOfRecord;
 import com.eventlens.recovery.RecoveryAction;
@@ -97,6 +98,16 @@ class DemoScenariosTest {
             assertThat(names(guardedPlan.stream().map(RecoveryAction::type).toList()))
                     .as(name + ": guarded repair plan")
                     .isEqualTo(names(defended != null ? defended.get("actions") : expect.get("actions")));
+            // What /repair-decisions returns: the evidence gate's outcome for each repair.
+            Map<String, String> outcomes = new java.util.TreeMap<>();
+            for (RepairDecision d : guard.decide(plan, open.provenance())) {
+                outcomes.merge(d.action().type().name(), d.outcome() + " " + d.reasons().stream()
+                        .map(r -> r.code().name()).sorted().toList(), (x, y) -> x + " + " + y);
+            }
+            Map<String, String> expected = new java.util.TreeMap<>();
+            scenario.get("gate").fields().forEachRemaining(e -> expected.put(e.getKey(), e.getValue().asText()));
+            assertThat(outcomes).as(name + ": evidence gate").isEqualTo(expected);
+
             Diagnosis guarded = guard.apply(diagnosis, open.provenance());
             assertThat(names(guarded.escalations().stream().map(e -> e.check()).toList()))
                     .as(name + ": guard escalations")

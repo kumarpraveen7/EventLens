@@ -17,6 +17,9 @@ import com.eventlens.model.GameEventType;
 import com.eventlens.model.ParticipantRole;
 import com.eventlens.provenance.FindingProvenance;
 import com.eventlens.provenance.ProvenanceDoor;
+import com.eventlens.provenance.EvidenceGate;
+import com.eventlens.provenance.EvidenceGateTest;
+import com.eventlens.provenance.RepairDecision;
 import com.eventlens.provenance.SystemOfRecord;
 import com.eventlens.recovery.RecoveryPlanner;
 import org.junit.jupiter.api.Test;
@@ -104,6 +107,21 @@ class EventIngestControllerTest {
         Diagnosis diagnosis = api.diagnosis(ROOM);
         assertThat(diagnosis.rootCause()).isEqualTo(RootCause.CONSUMER_THROTTLING);
         assertThat(diagnosis.escalate()).isEqualTo(false);
+    }
+
+    /** /repair-decisions explains /recovery-plan: same repairs, and every decision names its reasons and evidence. */
+    @Test
+    void repairDecisionsExplainTheRepairPlan() {
+        Api api = api(new ProvenanceProperties(true, SERVER_KEY, "aws-key", SECRET));
+        startGame(api);
+        api.ingest(null, token("player-a"), snapshot("s-1", "player-a"));
+        api.ingest(null, token("player-a"), snapshot("s-2", "player-a"));
+
+        List<RepairDecision> decisions = api.controller().repairDecisions(ROOM);
+        assertThat(decisions.isEmpty()).isEqualTo(false);
+        decisions.forEach(EvidenceGateTest::explains);
+        assertThat(api.controller().recoveryPlan(ROOM)).isEqualTo(EvidenceGate.plan(decisions));
+        assertThat(decisions.get(0).policyVersion()).isEqualTo("evidence-gate/1 (fresh-record, k=2)");
     }
 
     /** The app's controller, and the detector behind it so tests can read the provenance it recorded. */

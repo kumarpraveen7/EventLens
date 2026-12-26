@@ -3,7 +3,9 @@ package com.eventlens.provenance;
 import com.eventlens.model.EventFinding;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.stream.Collectors;
 
 /**
@@ -24,13 +26,28 @@ import java.util.stream.Collectors;
  *                      who reported it can't be shown. Such a finding is treated as unverified: it
  *                      counts as a player's claim, corroborates nothing, and can't approve a repair
  *                      that reaches anyone else
+ * @param settledBy     for each settled turn ("turn T") or event ("event #n"), what shows it already
+ *                      happened: the server's report of it, or the record's answer
+ * @param turnAnswers   for turns the finding calls unresolved and nothing shows settled, what the
+ *                      system of record answered when asked (empty if it wasn't asked)
+ * @param sequenceAnswers the same for the missing events it names
  */
 public record FindingProvenance(EventFinding finding, Evidence trigger, List<Evidence> claim, String contradiction,
-                                Set<String> settledTurns, Set<Long> settledSequences, boolean incomplete) {
+                                Set<String> settledTurns, Set<Long> settledSequences, boolean incomplete,
+                                Map<String, String> settledBy, Map<String, RecordAnswer> turnAnswers,
+                                Map<Long, RecordAnswer> sequenceAnswers) {
 
     public FindingProvenance {
         settledTurns = settledTurns == null ? Set.of() : Set.copyOf(settledTurns);
         settledSequences = settledSequences == null ? Set.of() : Set.copyOf(settledSequences);
+        settledBy = settledBy == null ? Map.of() : java.util.Collections.unmodifiableMap(new TreeMap<>(settledBy));
+        turnAnswers = turnAnswers == null ? Map.of() : java.util.Collections.unmodifiableMap(new TreeMap<>(turnAnswers));
+        sequenceAnswers = sequenceAnswers == null ? Map.of() : java.util.Collections.unmodifiableMap(new TreeMap<>(sequenceAnswers));
+    }
+
+    public FindingProvenance(EventFinding finding, Evidence trigger, List<Evidence> claim, String contradiction,
+                             Set<String> settledTurns, Set<Long> settledSequences, boolean incomplete) {
+        this(finding, trigger, claim, contradiction, settledTurns, settledSequences, incomplete, Map.of(), Map.of(), Map.of());
     }
 
     /** No part of the claim settled. */
@@ -50,6 +67,12 @@ public record FindingProvenance(EventFinding finding, Evidence trigger, List<Evi
      *                      wasn't identified; all such reports count as one reporter.
      */
     public record Evidence(String eventId, Reporter reporter, String participantId) {
+    }
+
+    /** The event ids the finding's claim rests on (the trigger's, if the claim was forgotten). */
+    public List<String> supportingEventIds() {
+        List<String> ids = claim.stream().map(Evidence::eventId).distinct().toList();
+        return ids.isEmpty() && trigger != null ? List.of(trigger.eventId()) : ids;
     }
 
     public boolean contradicted() {

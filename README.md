@@ -49,8 +49,9 @@ came back from the background stale (with a prompt-injection attempt in its scre
 answer-scoring outage, and an EventBridge routing failure. Two are attacks by a cheating player's
 app. `cheater` claims a scored answer was never scored, hoping for a re-score. `spoofed` poses as
 EventBridge, which is believed unless the provenance door is on (instructions at the top of
-`scripts/demo.py`). For each one it prints what the detector found, the repair plan, and the
-root-cause diagnosis with its explanation and checks. To see the language model diagnose
+`scripts/demo.py`). For each one it prints what the detector found, the evidence gate's decision on
+each repair (ALLOW, DENY or ESCALATE, with its reasons), and the root-cause diagnosis with its
+explanation and checks. To see the language model diagnose
 instead of the rules, start the app with
 `EVENTLENS_DIAGNOSIS_LLM=ollama:qwen2.5:7b mvn spring-boot:run`, run
 `python3 scripts/demo.py backgrounded`, and watch the injected note fail to steer it. The scenarios
@@ -144,6 +145,14 @@ Inspect a stream:
 
 ```bash
 curl http://localhost:8080/api/streams/room-42:player-a/analysis
+```
+
+See what should be repaired, and why:
+
+```bash
+curl http://localhost:8080/api/streams/room-42:player-a/recovery-plan      # the plan as it would run
+curl http://localhost:8080/api/streams/room-42:player-a/repair-decisions   # ALLOW / DENY / ESCALATE per repair, with reasons and evidence
+curl http://localhost:8080/api/streams/room-42:player-a/diagnosis          # root cause, explained and checked
 ```
 
 ## Example finding
@@ -302,15 +311,33 @@ telemetry, just incomplete. Asking the game server's own record before repairing
 at every loss rate up to 10%, without losing a needed repair. Removing the findings it refutes also
 lets the rules act correctly on 236 of 300 incidents at 10% loss, instead of 42.
 
-The guard runs in the live API (`/recovery-plan`, `/diagnosis`). The door is opt-in, with one key
+**Evidence-gated remediation** (26 Dec) turns the guard into one decision per repair: ALLOW, DENY
+or ESCALATE, each with reason codes and the evidence it rests on (`/repair-decisions`). ALLOW needs
+positive grounds, never just "not denied". The game server's record now answers APPLIED,
+NOT_APPLIED or UNKNOWN, and "not applied" counts only if the answer shows it covers the primary's
+history: absence on a lagging replica is UNKNOWN. A re-scoring runs automatically only when a
+current record confirms the turn is unscored. On the 300 genuine incidents, with telemetry lost at
+up to 10%:
+- The telemetry-only guard approved up to 524 unsafe re-scorings.
+- The gate approved none.
+- With a record, it automated all 1,033–1,164 needed re-scorings.
+- With no record, it sends every one of them to a person.
+
+Every earlier number reproduces exactly. See [docs/evidence-gate.md](docs/evidence-gate.md).
+
+The guard runs in the live API (`/recovery-plan`, `/repair-decisions`, `/diagnosis`). The live app
+has no system of record yet, so it escalates every re-scoring (`NO_SYSTEM_OF_RECORD`). The door is opt-in, with one key
 per reporter and a per-room player token, all from environment variables. Per-room memory is bounded, and checkpoint deadlines
 (`eventlens.checkpoint.deadline-ms`, 2 s in the app) stop telemetry reported hop by hop from being
 flagged as dropped. See [docs/forgery.md](docs/forgery.md).
 
 ## Next project steps
 
-- Connect a real system of record (the game server) and corroborate shared causes with AWS metrics
-  instead of a player count; test bursty telemetry loss.
+- Measure the gate with a lagging, unavailable or slow record, and under bursty telemetry loss; then
+  a PostgreSQL primary/replica testbed with WAL-position watermarks.
+- Compare the gate with taint-based sanitisation (an AIOpsShield-inspired baseline) on protection
+  and diagnostic utility.
+- Corroborate shared causes with AWS metrics instead of a player count.
 - Detect missing results with a timeout on submitted answers, instead of waiting for the next turn.
 - Human evaluation of diagnosis explanations, using the transcripts the LLM evaluation records.
 - Measure real reorder delays and replace the assumed distribution; try an adaptive reorder window.

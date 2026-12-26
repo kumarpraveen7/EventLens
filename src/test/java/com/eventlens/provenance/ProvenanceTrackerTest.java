@@ -50,20 +50,21 @@ class ProvenanceTrackerTest {
         assertThat(tracker.answersKept("turn-1000")).isEqualTo(ProvenanceTracker.MAX_EVIDENCE_PER_TURN);
     }
 
+    /** Acceptance criterion 3: a record that fails to answer gives UNKNOWN, never "not applied". */
     @Test
-    void aRecordThatCannotAnswerCountsAsNoAnswer() {
+    void aRecordThatCannotAnswerGivesUnknown() {
         int[] asked = {0};
         SystemOfRecord unreachable = new SystemOfRecord() {
             @Override
-            public boolean scored(String turnId) {
+            public RecordAnswer scored(String turnId) {
                 asked[0]++;
-                throw new IllegalStateException("timed out");
+                throw new IllegalStateException("connection refused");
             }
 
             @Override
-            public boolean applied(long sequence) {
+            public RecordAnswer applied(long sequence) {
                 asked[0]++;
-                throw new IllegalStateException("timed out");
+                throw new IllegalStateException("connection refused");
             }
         };
         EventDropDetector detector = new EventDropDetector(new EventLensProperties(5_000, 50, 0), new SuggestionCatalog(),
@@ -76,9 +77,12 @@ class ProvenanceTrackerTest {
         assertThat(asked[0] > 0).as("the record was asked").isEqualTo(true);
         FindingProvenance missingResult = provenance.stream()
                 .filter(p -> p.finding().classification() == DropClassification.MISSING_BACKEND_RESPONSE).findFirst().orElseThrow();
-        // No answer from the record: the claim is judged on telemetry alone, and stands.
+        // No answer from the record: nothing is settled, and the answer kept is UNKNOWN.
         assertThat(missingResult.contradicted()).isEqualTo(false);
         assertThat(missingResult.settledTurns().isEmpty()).isEqualTo(true);
+        RecordAnswer kept = missingResult.turnAnswers().get("turn-1");
+        assertThat(kept.status()).isEqualTo(ApplyStatus.UNKNOWN);
+        assertThat(kept.unknown()).isEqualTo(RecordAnswer.Unknown.UNAVAILABLE);
     }
 
     /** Forgotten evidence must not be trusted: the claim behind a turn whose answers were forgotten can't be shown. */
@@ -118,19 +122,19 @@ class ProvenanceTrackerTest {
         CountDownLatch answer = new CountDownLatch(1);
         SystemOfRecord slow = new SystemOfRecord() {
             @Override
-            public boolean scored(String turnId) {
+            public RecordAnswer scored(String turnId) {
                 beingAsked.countDown();
                 try {
                     answer.await(5, TimeUnit.SECONDS);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
-                return false;
+                return RecordAnswer.notApplied("slow record", Instant.now(), 1L, 1L);
             }
 
             @Override
-            public boolean applied(long sequence) {
-                return false;
+            public RecordAnswer applied(long sequence) {
+                return RecordAnswer.notApplied("slow record", Instant.now(), 1L, 1L);
             }
         };
         EventDropDetector detector = new EventDropDetector(new EventLensProperties(5_000, 50, 0), new SuggestionCatalog(),

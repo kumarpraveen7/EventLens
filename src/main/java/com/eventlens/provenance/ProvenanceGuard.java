@@ -4,16 +4,12 @@ import com.eventlens.diagnosis.Diagnosis;
 import com.eventlens.diagnosis.Diagnosis.Check;
 import com.eventlens.diagnosis.Diagnosis.Escalation;
 import com.eventlens.diagnosis.RootCause;
-import com.eventlens.model.DropClassification;
 import com.eventlens.recovery.RecoveryAction;
 import com.eventlens.recovery.RecoveryActionType;
 
-import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
-import java.util.TreeSet;
-import java.util.stream.Collectors;
 
 /**
  * "Who said so?": checks a diagnosis and a repair plan against where their evidence came from.
@@ -30,6 +26,10 @@ import java.util.stream.Collectors;
  *       automatically on one player's uncorroborated claims. Repairs confined to the reporting
  *       player's own phone still do: a player can lie about their own app, but the lie stops there.</li>
  * </ul>
+ * <p>Repairs are decided by the {@link EvidenceGate}: one ALLOW, DENY or ESCALATE decision per repair,
+ * with reasons. By default a re-scoring runs automatically only when a current system of record
+ * confirms the turn is unscored; {@link #trustingTelemetryAbsence()} is the weaker telemetry-only
+ * policy of the 23–24 Dec results.
  */
 public final class ProvenanceGuard {
     public static final int DEFAULT_MIN_INDEPENDENT_APPS = 2;
@@ -43,14 +43,39 @@ public final class ProvenanceGuard {
             RecoveryActionType.REPLAY_FROM_DLQ, RecoveryActionType.REDRIVE_EVENTBRIDGE, RecoveryActionType.REPROCESS_EVENT,
             RecoveryActionType.SCALE_CONSUMER, RecoveryActionType.REPLAY_EVENTS);
 
-    private final int minIndependentApps;
+    private final EvidenceGate gate;
 
+    /** The default policy: an effect is confirmed absent only by a current system of record. */
     public ProvenanceGuard() {
-        this(DEFAULT_MIN_INDEPENDENT_APPS);
+        this(new EvidenceGate());
     }
 
     public ProvenanceGuard(int minIndependentApps) {
-        this.minIndependentApps = minIndependentApps;
+        this(new EvidenceGate(new EvidenceGate.Settings(minIndependentApps, EvidenceGate.Proof.FRESH_RECORD, null),
+                java.time.Clock.systemUTC()));
+    }
+
+    public ProvenanceGuard(EvidenceGate gate) {
+        this.gate = gate;
+    }
+
+    /**
+     * The telemetry-only guard of the 23–24 Dec results: when the finding's evidence is complete, no
+     * report of a score counts as proof that the turn is unscored. Reproduces those results, and is
+     * the ablation the record-gated policy is compared with. Not for the live app.
+     */
+    public static ProvenanceGuard trustingTelemetryAbsence() {
+        return new ProvenanceGuard(new EvidenceGate(EvidenceGate.Settings.DEFAULT.withProof(EvidenceGate.Proof.TELEMETRY_ABSENCE),
+                java.time.Clock.systemUTC()));
+    }
+
+    public static ProvenanceGuard trustingTelemetryAbsence(int minIndependentApps) {
+        return new ProvenanceGuard(new EvidenceGate(new EvidenceGate.Settings(minIndependentApps,
+                EvidenceGate.Proof.TELEMETRY_ABSENCE, null), java.time.Clock.systemUTC()));
+    }
+
+    public EvidenceGate gate() {
+        return gate;
     }
 
     /** Reasons to escalate blaming {@code cause} on findings with this provenance; empty if none. */
@@ -70,11 +95,11 @@ public final class ProvenanceGuard {
                             .formatted(cause, main.get(0).contradiction())));
         }
         if (SHARED_CAUSES.contains(cause) && standing.stream().allMatch(FindingProvenance::appOnly)) {
-            Set<String> apps = reporters(standing);
-            if (apps.size() < minIndependentApps) {
+            Set<String> apps = EvidenceGate.reporters(standing);
+            if (apps.size() < gate.settings().minIndependentApps()) {
                 return List.of(new Escalation(Check.UNCORROBORATED,
                         "%s affects everyone, but its main symptoms rest only on claims from %s; nothing the server or AWS reported confirms them"
-                                .formatted(cause, describe(apps))));
+                                .formatted(cause, EvidenceGate.describe(apps))));
             }
         }
         return List.of();
@@ -86,71 +111,16 @@ public final class ProvenanceGuard {
     }
 
     /**
-     * The repair plan with contradicted repairs removed, the parts of a re-scoring or replay that
-     * already happened taken out, and shared repairs that rest on one player's uncorroborated claims
-     * held for a person.
+     * The repair plan as the evidence gate decides it: repairs whose effect already happened removed
+     * (or trimmed), repairs it allows approved to run automatically, and the rest held for a person.
+     * See {@link EvidenceGate} for the policy and {@link #decide} for the reasons.
      */
     public List<RecoveryAction> filter(List<RecoveryAction> plan, List<FindingProvenance> provenance) {
-        List<RecoveryAction> kept = new ArrayList<>();
-        for (RecoveryAction planned : plan) {
-            RecoveryAction action = planned;
-            FindingProvenance p = provenance.stream()
-                    .filter(x -> x.finding().classification() == planned.trigger() && x.finding().eventId().equals(planned.eventId()))
-                    .findFirst().orElse(null);
-            if (p != null && !p.contradicted()) {
-                RecoveryAction trimmed = withoutSettledParts(action, p);
-                if (trimmed.turnIds().isEmpty() && !action.turnIds().isEmpty()
-                        || trimmed.sequences().isEmpty() && !action.sequences().isEmpty()) {
-                    continue; // everything it would repeat has already happened
-                }
-                action = trimmed;
-            }
-            if (p == null) {
-                kept.add(action);
-            } else if (p.contradicted()) {
-                // the server's own record says there is nothing to repair
-            } else if (action.automatic() && SHARED_REPAIRS.contains(action.type()) && p.appOnly()
-                    && (p.incomplete() || appsReporting(action.trigger(), provenance).size() < minIndependentApps)) {
-                kept.add(new RecoveryAction(action.type(), action.trigger(), action.streamId(), action.eventId(),
-                        action.sequences(), action.turnIds(), false,
-                        action.rationale() + " Held for a person: it rests only on claims from "
-                                + describe(p.appReporters()) + "."));
-            } else {
-                kept.add(action);
-            }
-        }
-        return kept;
+        return EvidenceGate.plan(gate.decide(plan, provenance));
     }
 
-    /** A re-scoring or replay without the turns already scored and the events already applied. */
-    private static RecoveryAction withoutSettledParts(RecoveryAction action, FindingProvenance p) {
-        if (action.type() == RecoveryActionType.REQUEST_REEVALUATION && !p.settledTurns().isEmpty()) {
-            List<String> turns = action.turnIds().stream().filter(t -> !p.settledTurns().contains(t)).toList();
-            return new RecoveryAction(action.type(), action.trigger(), action.streamId(), action.eventId(), action.sequences(),
-                    turns, action.automatic(), action.rationale() + " Not re-scoring " + p.settledTurns()
-                    + ": the server has already scored them.");
-        }
-        if (action.type() == RecoveryActionType.REPLAY_EVENTS && !p.settledSequences().isEmpty()) {
-            List<Long> sequences = action.sequences().stream().filter(q -> !p.settledSequences().contains(q)).toList();
-            return new RecoveryAction(action.type(), action.trigger(), action.streamId(), action.eventId(), sequences,
-                    action.turnIds(), action.automatic(), action.rationale() + " Not replaying " + p.settledSequences()
-                    + ": the server has already applied them.");
-        }
-        return action;
-    }
-
-    private static Set<String> appsReporting(DropClassification type, List<FindingProvenance> provenance) {
-        return reporters(provenance.stream().filter(p -> p.finding().classification() == type && p.appOnly() && !p.contradicted()).toList());
-    }
-
-    private static Set<String> reporters(List<FindingProvenance> provenance) {
-        return provenance.stream().flatMap(p -> p.appReporters().stream()).collect(Collectors.toCollection(TreeSet::new));
-    }
-
-    private static String describe(Set<String> apps) {
-        if (apps.isEmpty()) {
-            return "evidence past the memory limit, whose reporter can't be shown";
-        }
-        return apps.size() == 1 ? "one player's app (" + apps.iterator().next() + ")" : apps.size() + " players' apps " + apps;
+    /** The gate's decision on each repair in the plan, with its reasons and evidence. */
+    public List<RepairDecision> decide(List<RecoveryAction> plan, List<FindingProvenance> provenance) {
+        return gate.decide(plan, provenance);
     }
 }

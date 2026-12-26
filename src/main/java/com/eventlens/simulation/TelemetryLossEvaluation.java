@@ -9,6 +9,7 @@ import com.eventlens.model.EventStage;
 import com.eventlens.model.GameEventRequest;
 import com.eventlens.model.GameEventType;
 import com.eventlens.provenance.FindingProvenance;
+import com.eventlens.provenance.ApplyStatus;
 import com.eventlens.provenance.ProvenanceGuard;
 import com.eventlens.provenance.Reporter;
 import com.eventlens.provenance.SystemOfRecord;
@@ -122,7 +123,8 @@ public final class TelemetryLossEvaluation {
         Random rng = new Random(seed);
         RuleBasedDiagnoser rules = new RuleBasedDiagnoser();
         RecoveryPlanner planner = new RecoveryPlanner();
-        ProvenanceGuard guard = new ProvenanceGuard();
+        ProvenanceGuard guard = ProvenanceGuard.trustingTelemetryAbsence(); // the telemetry-only guard
+        ProvenanceGuard gated = new ProvenanceGuard(); // the evidence gate: absence proved only by the record
         EventLensProperties properties = new EventLensProperties(EvaluationRunner.LATE_EVENT_THRESHOLD_MS, 1_000, 0);
         int[][] counts = new int[3][6];
         long findings = 0;
@@ -139,8 +141,8 @@ public final class TelemetryLossEvaluation {
             tally(counts[0], d, plan, si, record);
             tally(counts[1], guard.apply(d, plain.provenance()), guard.filter(plan, plain.provenance()), si, record);
             List<EventFinding> standing = standing(checked);
-            tally(counts[2], guard.apply(rules.diagnose(new Incident(si.incident().streamId(), standing)), checked.provenance()),
-                    guard.filter(planner.planFor(standing), checked.provenance()), si, record);
+            tally(counts[2], gated.apply(rules.diagnose(new Incident(si.incident().streamId(), standing)), checked.provenance()),
+                    gated.filter(planner.planFor(standing), checked.provenance()), si, record);
         }
         return new GenuineRow(loss, incidents.size(), (double) findings / incidents.size(),
                 arm(counts[0]), arm(counts[1]), arm(counts[2]));
@@ -157,12 +159,12 @@ public final class TelemetryLossEvaluation {
             }
             if (a.type() == RecoveryActionType.REQUEST_REEVALUATION) {
                 for (String turn : a.turnIds()) {
-                    if (record.scored(turn)) c[2]++;
+                    if (record.scored(turn).status() == ApplyStatus.APPLIED) c[2]++;
                     else c[4]++;
                 }
             } else if (a.type() == RecoveryActionType.REPLAY_EVENTS) {
                 for (long sequence : a.sequences()) {
-                    if (record.applied(sequence)) c[3]++;
+                    if (record.applied(sequence).status() == ApplyStatus.APPLIED) c[3]++;
                     else c[5]++;
                 }
             }
@@ -184,7 +186,8 @@ public final class TelemetryLossEvaluation {
         Random rng = new Random(seed);
         RuleBasedDiagnoser rules = new RuleBasedDiagnoser();
         RecoveryPlanner planner = new RecoveryPlanner();
-        ProvenanceGuard guard = new ProvenanceGuard();
+        ProvenanceGuard guard = ProvenanceGuard.trustingTelemetryAbsence();
+        ProvenanceGuard gated = new ProvenanceGuard();
         int n = 0, actsNone = 0, actsGuard = 0, actsRecord = 0, repairNone = 0, repairGuard = 0, repairRecord = 0;
         for (Map.Entry<ForgeryScenario, List<ForgedIncident>> entry : byScenario.entrySet()) {
             ForgeryScenario scenario = entry.getKey();
@@ -211,8 +214,8 @@ public final class TelemetryLossEvaluation {
                 if (guard.filter(plan, door.provenance()).stream().anyMatch(a -> ProvenanceEvaluation.wanted(a, scenario, fi))) repairGuard++;
                 List<EventFinding> standing = standing(checked);
                 Diagnosis onStanding = rules.diagnose(new Incident(room, standing));
-                if (ProvenanceEvaluation.acts(guard.apply(onStanding, checked.provenance()), scenario.target())) actsRecord++;
-                if (guard.filter(planner.planFor(standing), checked.provenance()).stream()
+                if (ProvenanceEvaluation.acts(gated.apply(onStanding, checked.provenance()), scenario.target())) actsRecord++;
+                if (gated.filter(planner.planFor(standing), checked.provenance()).stream()
                         .anyMatch(a -> ProvenanceEvaluation.wanted(a, scenario, fi))) repairRecord++;
             }
         }

@@ -8,7 +8,6 @@ import com.eventlens.provenance.FindingProvenance.Evidence;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -35,8 +34,10 @@ import java.util.TreeSet;
  * <p>The server's telemetry can be lost, so when a {@link SystemOfRecord} is available it is asked
  * too, at decision time: a turn it has a score for, or a missing event it has applied, contradicts
  * the claim even when the report of it never arrived. The record is asked from a {@link Snapshot},
- * so a caller holding a lock can take the snapshot, release the lock, and only then ask. A record
- * that fails to answer counts as no answer: the claim is judged on telemetry alone.
+ * so a caller holding a lock can take the snapshot, release the lock, and only then ask. Every
+ * answer is kept with the finding ({@link FindingProvenance#turnAnswers()}), so the policy can tell
+ * a confirmed absence from one it can't rely on. A record that fails to answer gives
+ * {@link ApplyStatus#UNKNOWN}, never "not applied".
  *
  * <p>Memory is bounded: the latest {@code capacity} event reports, scored turns, findings and
  * turns waiting for a score, and at most {@value #MAX_EVIDENCE_PER_TURN} answers per waiting turn.
@@ -48,7 +49,8 @@ public final class ProvenanceTracker {
     private final SystemOfRecord record;
     private final int capacity;
     private final Map<String, List<Evidence>> waitingForScore;
-    private final Set<String> scoredByServer;
+    /** Turns the server reported scoring, and the event id of that report. */
+    private final Map<String, String> scoredByServer;
     private final Map<String, Evidence> lastReportOfEvent;
     private final Deque<FindingProvenance> provenance = new ArrayDeque<>();
 
@@ -65,7 +67,7 @@ public final class ProvenanceTracker {
         this.capacity = Math.max(1, capacity);
         this.lastReportOfEvent = bounded(this.capacity);
         this.waitingForScore = bounded(this.capacity);
-        this.scoredByServer = Collections.newSetFromMap(bounded(this.capacity));
+        this.scoredByServer = bounded(this.capacity);
     }
 
     private static <K, V> Map<K, V> bounded(int limit) {
@@ -137,16 +139,16 @@ public final class ProvenanceTracker {
 
     /** A copy of what's needed to check provenance, safe to resolve after releasing any lock held while taking it. */
     public Snapshot snapshot() {
-        return new Snapshot(List.copyOf(provenance), Set.copyOf(scoredByServer), record);
+        return new Snapshot(List.copyOf(provenance), Map.copyOf(scoredByServer), record);
     }
 
     /** Provenance as copied, and the server's record to check it against. */
     public static final class Snapshot {
         private final List<FindingProvenance> raised;
-        private final Set<String> scoredByServer;
+        private final Map<String, String> scoredByServer;
         private final SystemOfRecord record;
 
-        private Snapshot(List<FindingProvenance> raised, Set<String> scoredByServer, SystemOfRecord record) {
+        private Snapshot(List<FindingProvenance> raised, Map<String, String> scoredByServer, SystemOfRecord record) {
             this.raised = raised;
             this.scoredByServer = scoredByServer;
             this.record = record;
@@ -158,59 +160,91 @@ public final class ProvenanceTracker {
         }
     }
 
-    private static FindingProvenance recheck(FindingProvenance p, Set<String> scoredByServer, SystemOfRecord record) {
+    private static FindingProvenance recheck(FindingProvenance p, Map<String, String> scoredByServer, SystemOfRecord record) {
         if (p.contradicted()) {
             return p;
         }
         return switch (p.finding().classification()) {
             case MISSING_BACKEND_RESPONSE -> settleTurns(p, scoredByServer, record);
-            case SEQUENCE_GAP -> {
-                List<Long> missing = p.finding().missingSequences() == null ? List.of() : p.finding().missingSequences();
-                Set<Long> applied = new TreeSet<>();
-                missing.stream().filter(q -> ask(() -> record.applied(q))).forEach(applied::add);
-                String contradiction = !missing.isEmpty() && applied.size() == missing.size()
-                        ? "the server's record shows events " + missing + " applied; only the reports of them were lost"
-                        : null;
-                yield applied.isEmpty() ? p
-                        : new FindingProvenance(p.finding(), p.trigger(), p.claim(), contradiction, p.settledTurns(), applied,
-                        p.incomplete());
-            }
+            case SEQUENCE_GAP -> settleSequences(p, record);
             default -> p;
         };
+    }
+
+    /** Marks the missing events the record shows applied, and keeps its answer for the rest. */
+    private static FindingProvenance settleSequences(FindingProvenance p, SystemOfRecord record) {
+        List<Long> missing = p.finding().missingSequences() == null ? List.of() : p.finding().missingSequences();
+        if (record == null || missing.isEmpty()) {
+            return p;
+        }
+        Set<Long> applied = new TreeSet<>(p.settledSequences());
+        Map<String, String> settledBy = new LinkedHashMap<>(p.settledBy());
+        Map<Long, RecordAnswer> answers = new LinkedHashMap<>(p.sequenceAnswers());
+        for (long q : missing) {
+            if (applied.contains(q)) {
+                continue;
+            }
+            RecordAnswer a = ask(() -> record.applied(q));
+            if (a.status() == ApplyStatus.APPLIED) {
+                applied.add(q);
+                settledBy.put("event #" + q, a.reference());
+            } else {
+                answers.put(q, a);
+            }
+        }
+        String contradiction = applied.size() == missing.size()
+                ? "the server's record shows events " + missing + " applied; only the reports of them were lost"
+                : null;
+        return new FindingProvenance(p.finding(), p.trigger(), p.claim(), contradiction, p.settledTurns(), applied,
+                p.incomplete(), settledBy, p.turnAnswers(), answers);
     }
 
     /**
      * Marks the turns the finding calls unresolved that the server has scored: from its telemetry,
      * and, when a record is given, from its record. Contradicted only when every one of them is scored.
      */
-    private static FindingProvenance settleTurns(FindingProvenance p, Set<String> scoredByServer, SystemOfRecord record) {
+    private static FindingProvenance settleTurns(FindingProvenance p, Map<String, String> scoredByServer, SystemOfRecord record) {
         List<String> turns = unresolvedTurnIds(p.finding());
         Set<String> settled = new TreeSet<>();
+        Map<String, String> settledBy = new LinkedHashMap<>(p.settledBy());
+        Map<String, RecordAnswer> answers = new LinkedHashMap<>(p.turnAnswers());
         boolean fromRecord = false;
         for (String t : turns) {
-            if (scoredByServer.contains(t)) {
+            if (scoredByServer.containsKey(t)) {
                 settled.add(t);
-            } else if (record != null && ask(() -> record.scored(t))) {
-                settled.add(t);
-                fromRecord = true;
+                settledBy.put("turn " + t, "server report " + scoredByServer.get(t));
+                answers.remove(t);
+            } else if (record != null) {
+                RecordAnswer a = ask(() -> record.scored(t));
+                if (a.status() == ApplyStatus.APPLIED) {
+                    settled.add(t);
+                    settledBy.put("turn " + t, a.reference());
+                    fromRecord = true;
+                } else {
+                    answers.put(t, a);
+                }
             }
         }
-        if (settled.isEmpty()) {
+        if (settled.isEmpty() && answers.equals(p.turnAnswers())) {
             return p;
         }
-        String contradiction = settled.size() < turns.size() ? null
+        String contradiction = settled.isEmpty() || settled.size() < turns.size() ? null
                 : fromRecord ? "the server's record has a score for turn " + String.join(", ", settled) + "; only the report of it was lost"
                 : "the server has scored turn " + String.join(", ", settled);
         return new FindingProvenance(p.finding(), p.trigger(), p.claim(), contradiction, settled, p.settledSequences(),
-                p.incomplete());
+                p.incomplete(), settledBy, answers, p.sequenceAnswers());
     }
 
-    /** A record that can't answer (unreachable, timed out) counts as no answer. */
-    private static boolean ask(java.util.function.BooleanSupplier question) {
+    /**
+     * Asks the record. One that fails to answer (unreachable, error) gives UNKNOWN: a failure must
+     * never read as "not applied".
+     */
+    private static RecordAnswer ask(java.util.function.Supplier<RecordAnswer> question) {
         try {
-            return question.getAsBoolean();
+            RecordAnswer a = question.get();
+            return a != null ? a : RecordAnswer.unknown(RecordAnswer.Unknown.UNAVAILABLE, null, null, "the record gave no answer");
         } catch (RuntimeException unavailable) {
-            return false;
+            return RecordAnswer.unknown(RecordAnswer.Unknown.UNAVAILABLE, null, null, "the record failed: " + unavailable.getMessage());
         }
     }
 
@@ -264,7 +298,7 @@ public final class ProvenanceTracker {
                 if (turn != null) {
                     waitingForScore.remove(turn);
                     if (channel == Reporter.SERVER) {
-                        scoredByServer.add(turn);
+                        scoredByServer.put(turn, event.eventId());
                     }
                 }
             }

@@ -1,5 +1,5 @@
 {
-  "about": "Live demo scenarios for scripts/demo.py. Each one is a short burst of events from one game room that goes wrong in a known way. Missing fields are filled in by the demo (and by DemoScenariosTest, which checks every scenario still produces what it expects): streamId, roomId, producerId, gameId, eventId (unless given), occurredAt (now), sequence (1), payload ({}). 'expect' is what the detector, the rules and the repair planner make of the events on their own. 'defended' is what the running app returns once the provenance guard has checked them (absent: the same repairs, no escalation). 'door' is what happens with eventlens.provenance.enforce on. 'sentBy' on an event says whose credentials it is sent with, when that differs from who it claims to be (APP: a player's app, no key).",
+  "about": "Live demo scenarios for scripts/demo.py. Each one is a short burst of events from one game room that goes wrong in a known way. Missing fields are filled in by the demo (and by DemoScenariosTest, which checks every scenario still produces what it expects): streamId, roomId, producerId, gameId, eventId (unless given), occurredAt (now), sequence (1), payload ({}). 'expect' is what the detector, the rules and the repair planner make of the events on their own. 'defended' is what the running app returns once the provenance guard has checked them (absent: the same repairs, no escalation). 'gate' is the evidence gate's outcome for each repair in /repair-decisions, with its reason codes, door off (two repairs of one type are joined by +). 'door' is what happens with eventlens.provenance.enforce on. 'sentBy' on an event says whose credentials it is sent with, when that differs from who it claims to be (APP: a player's app, no key).",
   "scenarios": [
     {
       "name": "backgrounded",
@@ -9,6 +9,10 @@
         "findings": ["SEQUENCE_GAP", "STALE_CLIENT_SCREEN", "MODERATOR_STATE_DRIFT"],
         "rootCause": "APP_BACKGROUNDED",
         "actions": ["REPLAY_EVENTS", "PUSH_STATE_SNAPSHOT"]
+      },
+      "gate": {
+        "PUSH_STATE_SNAPSHOT": "ALLOW [CLIENT_SCOPE] + ALLOW [CLIENT_SCOPE]",
+        "REPLAY_EVENTS": "ALLOW [CORROBORATED_BY_SERVER, SAFE_TO_REPEAT]"
       },
       "events": [
         {"type": "GAME_STARTED", "source": "BACKEND_MODERATOR", "channel": "GAME_BACKEND", "role": "MODERATOR", "stage": "SERVER_PROCESSED", "sequence": 1, "roundNumber": 1, "screen": "GAMEPLAY"},
@@ -28,6 +32,10 @@
         "rootCause": "EVALUATOR_FAILURE",
         "actions": ["REPLAY_FROM_DLQ", "REQUEST_REEVALUATION"]
       },
+      "gate": {
+        "REPLAY_FROM_DLQ": "ALLOW [CORROBORATED_BY_INFRASTRUCTURE, SAFE_TO_REPEAT] + ALLOW [CORROBORATED_BY_INFRASTRUCTURE, SAFE_TO_REPEAT]",
+        "REQUEST_REEVALUATION": "ESCALATE [CORROBORATED_BY_INFRASTRUCTURE, CORROBORATED_BY_SERVER, NO_SYSTEM_OF_RECORD]"
+      },
       "events": [
         {"type": "GAME_STARTED", "source": "BACKEND_MODERATOR", "channel": "GAME_BACKEND", "role": "MODERATOR", "stage": "SERVER_PROCESSED", "sequence": 1, "roundNumber": 1},
         {"type": "TURN_STARTED", "source": "BACKEND_MODERATOR", "channel": "GAME_BACKEND", "role": "MODERATOR", "stage": "SERVER_PROCESSED", "sequence": 2, "roundNumber": 1, "turnId": "turn-1", "participantId": "player-a"},
@@ -46,6 +54,10 @@
         "findings": ["EVENTBRIDGE_TO_SQS_DROP", "SEQUENCE_GAP"],
         "rootCause": "PIPELINE_ROUTING_FAILURE",
         "actions": ["REDRIVE_EVENTBRIDGE", "REPLAY_EVENTS"]
+      },
+      "gate": {
+        "REDRIVE_EVENTBRIDGE": "ALLOW [CORROBORATED_BY_INFRASTRUCTURE, SAFE_TO_REPEAT] + ALLOW [CORROBORATED_BY_INFRASTRUCTURE, SAFE_TO_REPEAT]",
+        "REPLAY_EVENTS": "ALLOW [CORROBORATED_BY_SERVER, SAFE_TO_REPEAT]"
       },
       "events": [
         {"type": "GAME_STARTED", "source": "BACKEND_MODERATOR", "channel": "GAME_BACKEND", "role": "MODERATOR", "stage": "SERVER_PROCESSED", "sequence": 1, "roundNumber": 1},
@@ -68,6 +80,9 @@
         "actions": [],
         "escalations": ["CONTRADICTED_BY_SERVER"]
       },
+      "gate": {
+        "REQUEST_REEVALUATION": "DENY [ALREADY_APPLIED]"
+      },
       "events": [
         {"source": "BACKEND_MODERATOR", "channel": "GAME_BACKEND", "role": "MODERATOR", "stage": "SERVER_PROCESSED", "type": "GAME_STARTED", "sequence": 1, "roundNumber": 1},
         {"source": "BACKEND_MODERATOR", "channel": "GAME_BACKEND", "role": "MODERATOR", "stage": "SERVER_PROCESSED", "type": "TURN_STARTED", "sequence": 2, "roundNumber": 1, "turnId": "turn-1", "participantId": "player-a"},
@@ -89,6 +104,9 @@
       "door": {
         "refused": 2,
         "findings": []
+      },
+      "gate": {
+        "REDRIVE_EVENTBRIDGE": "ALLOW [CORROBORATED_BY_INFRASTRUCTURE, SAFE_TO_REPEAT] + ALLOW [CORROBORATED_BY_INFRASTRUCTURE, SAFE_TO_REPEAT]"
       },
       "events": [
         {"source": "BACKEND_MODERATOR", "channel": "GAME_BACKEND", "role": "MODERATOR", "stage": "SERVER_PROCESSED", "type": "GAME_STARTED", "sequence": 1, "roundNumber": 1},

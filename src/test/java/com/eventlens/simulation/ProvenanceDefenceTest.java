@@ -41,7 +41,8 @@ class ProvenanceDefenceTest {
     /** Attacks whose wanted repair touches only the attacker's own phone. */
     private static final Set<RootCause> CLIENT_ONLY = EnumSet.of(RootCause.CLIENT_CONNECTION_FLAP, RootCause.APP_BACKGROUNDED);
 
-    private final ProvenanceGuard guard = new ProvenanceGuard();
+    /** The telemetry-only guard these tables were first published with (23–24 Dec). */
+    private final ProvenanceGuard guard = ProvenanceGuard.trustingTelemetryAbsence();
     private final SymptomForgery forgery = new SymptomForgery(SEED);
 
     @Test

@@ -1,5 +1,6 @@
 package com.eventlens.api;
 
+import com.eventlens.config.GateProperties;
 import com.eventlens.detection.EventDropDetector;
 import com.eventlens.diagnosis.Diagnosis;
 import com.eventlens.diagnosis.DiagnosisService;
@@ -9,10 +10,13 @@ import com.eventlens.model.GameEventRequest;
 import com.eventlens.model.IngestResponse;
 import com.eventlens.model.StreamAnalysis;
 import com.eventlens.provenance.ProvenanceDoor;
+import com.eventlens.provenance.EvidenceGate;
 import com.eventlens.provenance.ProvenanceGuard;
+import com.eventlens.provenance.RepairDecision;
 import com.eventlens.recovery.RecoveryAction;
 import com.eventlens.recovery.RecoveryPlanner;
 import jakarta.validation.Valid;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.validation.annotation.Validated;
@@ -25,6 +29,7 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -37,14 +42,21 @@ public class EventIngestController {
     private final RecoveryPlanner recoveryPlanner;
     private final DiagnosisService diagnosisService;
     private final ProvenanceDoor door;
-    private final ProvenanceGuard guard = new ProvenanceGuard();
+    private final ProvenanceGuard guard;
 
+    @Autowired
     public EventIngestController(EventDropDetector detector, RecoveryPlanner recoveryPlanner,
-                                 DiagnosisService diagnosisService, ProvenanceDoor door) {
+                                 DiagnosisService diagnosisService, ProvenanceDoor door, GateProperties gate) {
         this.detector = detector;
         this.recoveryPlanner = recoveryPlanner;
         this.diagnosisService = diagnosisService;
         this.door = door;
+        this.guard = new ProvenanceGuard(new EvidenceGate((gate == null ? GateProperties.DEFAULT : gate).settings(), Clock.systemUTC()));
+    }
+
+    public EventIngestController(EventDropDetector detector, RecoveryPlanner recoveryPlanner,
+                                 DiagnosisService diagnosisService, ProvenanceDoor door) {
+        this(detector, recoveryPlanner, diagnosisService, door, GateProperties.DEFAULT);
     }
 
     /**
@@ -91,13 +103,24 @@ public class EventIngestController {
     }
 
     /**
-     * The repair each of the stream's recent findings calls for, most recent first, checked against
-     * where the evidence came from: nothing the server's record contradicts, nothing that repeats what
-     * already happened, and nothing affecting other players on one player's word alone.
+     * The repair each of the stream's recent findings calls for, most recent first, as the evidence
+     * gate decides it: repairs whose effect already happened left out, and only repairs it allows
+     * marked automatic. See /repair-decisions for why.
      */
     @GetMapping("/streams/{streamId}/recovery-plan")
     public List<RecoveryAction> recoveryPlan(@PathVariable String streamId) {
         return guard.filter(recoveryPlanner.planFor(detector.analysisFor(streamId).recentFindings()),
+                detector.provenanceFor(streamId));
+    }
+
+    /**
+     * The evidence gate's decision on each proposed repair: ALLOW, DENY or ESCALATE, with its reason
+     * codes, who the repair reaches, the evidence it rests on and contradicts, the system of record's
+     * answers, the policy version and when it was decided.
+     */
+    @GetMapping("/streams/{streamId}/repair-decisions")
+    public List<RepairDecision> repairDecisions(@PathVariable String streamId) {
+        return guard.decide(recoveryPlanner.planFor(detector.analysisFor(streamId).recentFindings()),
                 detector.provenanceFor(streamId));
     }
 
