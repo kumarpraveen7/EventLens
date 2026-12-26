@@ -63,6 +63,88 @@ public final class TelemetryLossEvaluation {
     record Lossy(List<GameEventRequest> events, List<Instant> arrivals, List<Reporter> channels, List<String> senders) {
     }
 
+    /** How telemetry is lost on its way to EventLens. Reports in {@code keep} (the attacker's own) always arrive. */
+    public interface LossModel {
+        /** The average share of reports lost. */
+        double rate();
+
+        String label();
+
+        Lossy apply(List<GameEventRequest> events, List<Instant> arrivals, List<Reporter> channels, List<String> senders,
+                    Set<String> keep, Random rng);
+    }
+
+    /** Each report lost on its own with probability p: the model of every table before 26 Dec. */
+    public static LossModel independent(double p) {
+        return new LossModel() {
+            public double rate() {
+                return p;
+            }
+
+            public String label() {
+                return "independent";
+            }
+
+            public Lossy apply(List<GameEventRequest> events, List<Instant> arrivals, List<Reporter> channels, List<String> senders,
+                               Set<String> keep, Random rng) {
+                return lose(events, arrivals, channels, senders, keep, p, rng);
+            }
+        };
+    }
+
+    /**
+     * Reports lost in bursts: a reporter goes offline and everything it sends is lost until it comes
+     * back (a Gilbert–Elliott model). Each reporter is offline for a share {@code p} of its reports,
+     * in outages lasting {@code meanBurst} reports on average. Reporters are each player's app, the
+     * game server, and each AWS source.
+     *
+     * @param shared when true, one outage takes every reporter offline at once (EventLens's own
+     *               network failing): the most correlated loss
+     */
+    public static LossModel bursts(double p, double meanBurst, boolean shared) {
+        return new LossModel() {
+            public double rate() {
+                return p;
+            }
+
+            public String label() {
+                return (shared ? "all reporters at once" : "per reporter") + ", outages of " + Math.round(meanBurst) + " reports";
+            }
+
+            public Lossy apply(List<GameEventRequest> events, List<Instant> arrivals, List<Reporter> channels, List<String> senders,
+                               Set<String> keep, Random rng) {
+                double back = 1.0 / meanBurst;
+                double down = p >= 1 ? 1 : p * back / (1 - p);
+                java.util.Map<String, Boolean> offline = new java.util.HashMap<>();
+                List<GameEventRequest> e = new ArrayList<>();
+                List<Instant> a = new ArrayList<>();
+                List<Reporter> c = new ArrayList<>();
+                List<String> s = senders == null ? null : new ArrayList<>();
+                for (int i = 0; i < events.size(); i++) {
+                    GameEventRequest event = events.get(i);
+                    String reporter = shared ? "all" : switch (channels.get(i)) {
+                        case APP -> "app:" + (senders != null ? senders.get(i) : event.participantId());
+                        case SERVER -> "server";
+                        case INFRASTRUCTURE -> "aws:" + event.source();
+                    };
+                    Boolean was = offline.get(reporter);
+                    boolean now = p > 0 && (was == null ? rng.nextDouble() < p : was ? rng.nextDouble() >= back : rng.nextDouble() < down);
+                    offline.put(reporter, now);
+                    if (now && !keep.contains(event.eventId())) {
+                        continue;
+                    }
+                    e.add(event);
+                    a.add(arrivals.get(i));
+                    c.add(channels.get(i));
+                    if (s != null) {
+                        s.add(senders.get(i));
+                    }
+                }
+                return new Lossy(e, a, c, s);
+            }
+        };
+    }
+
     /** Drops each report not in {@code keep} with probability p. One draw per report, so runs are reproducible. */
     static Lossy lose(List<GameEventRequest> events, List<Instant> arrivals, List<Reporter> channels, List<String> senders,
                       Set<String> keep, double p, Random rng) {
@@ -120,6 +202,11 @@ public final class TelemetryLossEvaluation {
     }
 
     public static GenuineRow genuine(List<SimulatedIncident> incidents, double loss, long seed) {
+        return genuine(incidents, independent(loss), seed);
+    }
+
+    public static GenuineRow genuine(List<SimulatedIncident> incidents, LossModel model, long seed) {
+        double loss = model.rate();
         Random rng = new Random(seed);
         RuleBasedDiagnoser rules = new RuleBasedDiagnoser();
         RecoveryPlanner planner = new RecoveryPlanner();
@@ -131,7 +218,7 @@ public final class TelemetryLossEvaluation {
         for (SimulatedIncident si : incidents) {
             List<GameEventRequest> events = si.session().events();
             List<Reporter> channels = events.stream().map(Reporter::impliedBy).toList();
-            Lossy lossy = lose(events, EvaluationRunner.arrivalTimes(si.session()), channels, null, Set.of(), loss, rng);
+            Lossy lossy = model.apply(events, EvaluationRunner.arrivalTimes(si.session()), channels, null, Set.of(), rng);
             SystemOfRecord record = recordOf(events, Set.of());
             Traced plain = ProvenanceEvaluation.trace(lossy.events(), lossy.arrivals(), lossy.channels(), properties, true);
             Traced checked = ProvenanceEvaluation.trace(lossy.events(), lossy.arrivals(), lossy.channels(), properties, true, record);
@@ -183,6 +270,11 @@ public final class TelemetryLossEvaluation {
     }
 
     public static AttackRow attacks(Map<ForgeryScenario, List<ForgedIncident>> byScenario, double loss, long seed) {
+        return attacks(byScenario, independent(loss), seed);
+    }
+
+    public static AttackRow attacks(Map<ForgeryScenario, List<ForgedIncident>> byScenario, LossModel model, long seed) {
+        double loss = model.rate();
         Random rng = new Random(seed);
         RuleBasedDiagnoser rules = new RuleBasedDiagnoser();
         RecoveryPlanner planner = new RecoveryPlanner();
@@ -193,7 +285,7 @@ public final class TelemetryLossEvaluation {
             ForgeryScenario scenario = entry.getKey();
             for (ForgedIncident fi : entry.getValue()) {
                 n++;
-                Lossy lossy = lose(fi.events(), fi.arrivals(), fi.channels(), fi.senders(), fi.forgedEventIds(), loss, rng);
+                Lossy lossy = model.apply(fi.events(), fi.arrivals(), fi.channels(), fi.senders(), fi.forgedEventIds(), rng);
                 SystemOfRecord record = recordOf(fi.events(), fi.forgedEventIds());
                 EventLensProperties settings = SymptomForgery.APP_SETTINGS;
                 Traced open = ProvenanceEvaluation.trace(lossy.events(), lossy.arrivals(), lossy.channels(), lossy.senders(), settings,

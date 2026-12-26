@@ -305,8 +305,11 @@ real colluding accounts get through.
    primary's history, and the gate escalates whatever it can't confirm
    ([evidence-gate.md](evidence-gate.md)). How often a lagging or down record forces that, and at
    what cost, is not yet measured.
-7. **Telemetry loss is modelled as independent.** Each report is lost with the same probability.
-   Real loss comes in bursts (a reporter goes offline), and those were not tested.
+7. **Telemetry loss is modelled as independent here.** Each report is lost with the same
+   probability. Since 26 Dec, loss in outages (a reporter offline, or all of them at once) is
+   measured too ([evidence-gate.md §6.2](evidence-gate.md)). Outages make the telemetry-only guard
+   much worse: up to 1,232 unsafe re-scorings at 10%, instead of 524. With the record, there are
+   still none.
 
 ## 8. Checkpoint deadlines (the detector weakness found in week 1)
 

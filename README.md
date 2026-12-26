@@ -67,6 +67,13 @@ On 300 genuine incidents, with up to 10% of telemetry lost:
 - with a record, the gate automated every needed re-scoring;
 - without one, it held them for a person.
 
+It also holds up when the record is behind, failing or timing out, and when telemetry is lost in
+outages rather than one report at a time:
+- the gate approved no unsafe re-scoring in any condition;
+- the old yes/no guard approved up to 260.
+- One design lesson: a replica that is behind at all can rarely prove a score is absent. "Not
+  applied" has to come from the primary, or from a replica that waits to catch up.
+
 See [docs/evidence-gate.md](docs/evidence-gate.md).
 
 ## See it working
@@ -361,8 +368,9 @@ flagged as dropped. See [docs/forgery.md](docs/forgery.md).
 
 ## Next project steps
 
-- Measure the gate with a lagging, unavailable or slow record, and under bursty telemetry loss; then
-  a PostgreSQL primary/replica testbed with WAL-position watermarks.
+- A PostgreSQL primary/replica testbed: WAL-position watermarks, a replica that waits to catch up,
+  the atomic `rescoreIfUnscored`, and duplicate deliveries of each "safe to repeat" repair.
+- Several seeds with confidence intervals for every table.
 - Compare the gate with taint-based sanitisation (an AIOpsShield-inspired baseline) on protection
   and diagnostic utility.
 - Corroborate shared causes with AWS metrics instead of a player count.

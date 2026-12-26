@@ -266,13 +266,114 @@ testbed.
 Each was caught by at least one of the tests above. The last needed the different-keys test: with
 one shared key, the key check alone hid it.
 
-## 6. Limits and what comes next
+## 6. When the record is behind, down or slow, and when telemetry is lost in outages
 
-- **The record is still simulated, and perfect in the evaluation.** The tests show the gate refuses
-  a lagging, naive, down or slow record. They don't yet measure how often that happens, or what it
-  costs, over the simulated incidents. That is the next experiment (4–10 Jan), together with bursty
-  telemetry loss. The PostgreSQL primary/replica testbed (18–31 Jan) will then check the watermark
-  design against real replication lag.
+`mvn test` writes these to `target/record-conditions.md` (`RecordConditionsTest`) and
+`target/bursty-loss.md` (`BurstyLossTest`).
+
+### 6.1 The record behind, down or slow
+
+**Set-up.** §4 decides at the end of each incident, after all its telemetry has arrived. A running
+system decides when a finding is raised, and that is when a lagging replica can miss a score
+committed a moment earlier. So here each finding's repairs are decided as soon as it is raised,
+with no delay (`RecordConditionsEvaluation.decideAsRaised`).
+
+The game server's database commits each effect when it happens, whether or not its telemetry
+arrives. It answers one of four ways:
+
+- **primary**: never behind;
+- **replica**: some time behind, with both watermarks;
+- **replica that waits**: up to 1 s for the replica to reach the primary's position before
+  answering;
+- **yes/no replica**: answers "not scored" with no watermark, like the record before 26 Dec.
+
+A share of checks can also fail or time out.
+
+Two policies decide the same findings:
+
+- the gate's default;
+- the 23–24 Dec yes/no guard, for which a record that can't confirm a score means "not scored".
+
+Re-scorings are counted per turn. "Unsafe" means the server had already scored the turn when the
+repair was decided. The incidents are the 300 genuine ones (seed 42) and the nine forgeries, with
+10% of telemetry lost independently. At 5% the pattern is the same, with smaller numbers.
+
+| Record | Yes/no guard: unsafe approved | Gate: unsafe approved | Gate: needed approved | Gate: needed held for a person |
+|---|---|---|---|---|
+| primary | 0 | 0 | 1033 | 0 |
+| replica, 50 ms behind | 0 | 0 | 1033 | 0 |
+| replica, 500 ms behind | 1 | 0 | 4 | 1029 |
+| replica, 2 s behind | 2 | 0 | 0 | 1033 |
+| replica, 20 ms behind, 3 s behind on 5% of checks | 0 | 0 | 989 | 44 |
+| replica that waits ≤1 s, 500 ms behind | 0 | 0 | 1033 | 0 |
+| replica that waits ≤1 s, 20 ms behind, 3 s on 5% of checks | 0 | 0 | 989 | 44 |
+| yes/no replica, 500 ms behind | 1 | 0 | 0 | 1033 |
+| yes/no replica, 10 s behind | 62 | 0 | 0 | 1033 |
+| primary, 10% of checks fail | 45 | 0 | 945 | 88 |
+| primary, 50% of checks time out | 260 | 0 | 546 | 487 |
+
+- **The gate approved no unsafe re-scoring in any condition.** All 564,621 decisions passed the
+  explanation check (§4).
+- **The yes/no guard did approve unsafe re-scorings.** It approved up to 62 with a replica 10 s
+  behind and 260 when half the checks time out. Each was a turn whose score report was lost while
+  the record couldn't show the score. The gate held every one of them for a person.
+- **A replica behind at all can rarely prove absence.** The primary is busy: some commit lands in
+  almost any 500 ms window, so a replica 500 ms behind is nearly always short of the primary's
+  position. The gate then held 1,029 of 1,033 needed re-scorings. This is the watermark rule doing
+  its job, and it is costly.
+  - Waiting up to 1 s for the replica to catch up restores all of them.
+  - So does asking the primary.
+  - Only spikes longer than the wait remain: 3 s spikes on 5% of checks held 4.3%.
+- **For the testbed:** answer "not applied" from the primary, or from a replica that is polled until
+  its replay position (`pg_last_wal_replay_lsn()`) reaches the primary's position read first, within
+  a budget. A plain replica read can prove presence, never absence.
+- **Failures cost what they fail.** 10% of checks failing held 8.5% of needed re-scorings; half
+  timing out held 47%. Nothing unsafe got through.
+- **Attacks:** 22% everywhere, the two lies about the attacker's own phone. The early re-score
+  attack is still stopped, because its claim rests on one player.
+
+### 6.2 Telemetry lost in outages
+
+**Set-up.** Earlier tables lose each report independently. Here a reporter goes offline (a
+Gilbert–Elliott model) and everything it sends is lost until it comes back. A reporter is a player's
+app, the game server, or an AWS source. The average share lost is the same as before. The outages
+are either per reporter, lasting 5 or 20 reports on average, or all reporters at once (EventLens's
+own network failing). Decisions are at the end of each incident, as in docs/forgery.md §9.
+
+| Lost | How | Unsafe re-scorings approved: telemetry-only guard | gate + record | Needed run: gate + record | Rules right: telemetry-only guard | gate + record |
+|---|---|---|---|---|---|---|
+| 1% | independent | 0 | 0 | all 1150 | 172 | 243 |
+| 1% | per reporter, outages of 5 | 155 | 0 | all 1157 | 184 | 241 |
+| 5% | independent | 134 | 0 | all 1110 | 89 | 239 |
+| 5% | per reporter, outages of 5 | 652 | 0 | all 1068 | 150 | 241 |
+| 5% | all at once, outages of 20 | 216 | 0 | all 1114 | 180 | 238 |
+| 10% | independent | 524 | 0 | all 1033 | 42 | 236 |
+| 10% | per reporter, outages of 5 | 1232 | 0 | all 1003 | 125 | 238 |
+| 10% | per reporter, outages of 20 | 380 | 0 | all 991 | 161 | 232 |
+| 10% | all at once, outages of 20 | 392 | 0 | all 980 | 160 | 230 |
+
+The full table, with every combination, is in `target/bursty-loss.md`.
+
+- **Outages defeat the telemetry-only guard far more than independent loss at the same rate.** At 1%
+  it approved no unsafe re-scorings; with short outages it approved 155. At 10%, 524 became 1,232.
+  The reason is redundancy. The server reports each score twice, in a row (`ANSWER_VALIDATED`, then
+  `SCORE_UPDATED`). Independent loss rarely loses both; an outage loses them together.
+- **With the record, the gate approved none unsafe in any loss pattern, and ran every needed
+  re-scoring.** The rules act correctly on 230–243 of 300 incidents throughout, with at most 3 wrong.
+- Longer outages hurt the telemetry-only guard less than short ones at the same rate (380 against
+  1,232 at 10%). Why hasn't been analysed yet.
+
+## 7. Limits and what comes next
+
+- **The record is still simulated.** §6 measures what a lagging, naive, down or slow record and
+  outage-style loss cost, but with a model of the database. The PostgreSQL primary/replica testbed
+  (18–31 Jan) must check two things against real replication lag:
+  - the watermark design;
+  - the "wait for catch-up" answer that §6.1 shows is needed for availability.
+
+  The lag values are illustrative, not measured.
+- **Decisions in §6.1 have no delay.** Acting the moment a finding is raised is the worst case for a
+  lagging replica. Deciding later gives a replica more time to catch up.
 - **The running app has no record**, so it escalates every re-scoring. That is the intended
   fail-closed default. A deployment would connect the game server's database through
   `SystemOfRecord`, with answers scoped to the room.
