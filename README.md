@@ -323,7 +323,11 @@ up to 10%:
 - With a record, it automated all 1,033–1,164 needed re-scorings.
 - With no record, it sends every one of them to a person.
 
-Every earlier number reproduces exactly. See [docs/evidence-gate.md](docs/evidence-gate.md).
+ALLOW authorises on what was observed at decision time. Between the check and the run, another
+worker can still score the turn. So each decision carries preconditions and a stable idempotency
+key, and a re-scoring must run through the game server's atomic `rescoreIfUnscored`. With it, 32
+executors racing on one turn score it exactly once; without it, the race scores it twice. Every
+earlier number reproduces exactly. See [docs/evidence-gate.md](docs/evidence-gate.md).
 
 The guard runs in the live API (`/recovery-plan`, `/repair-decisions`, `/diagnosis`). The live app
 has no system of record yet, so it escalates every re-scoring (`NO_SYSTEM_OF_RECORD`). The door is opt-in, with one key

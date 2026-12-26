@@ -20,7 +20,8 @@ import java.time.Instant;
  * </ul>
  *
  * Absence is trusted only if {@code coveredThrough >= requiredThrough}, both are known, and the
- * answer is recent. Anything else is {@link ApplyStatus#UNKNOWN}. See {@link #trusted}.
+ * answer is recent but not dated in the future beyond the allowed clock skew. Anything else is
+ * {@link ApplyStatus#UNKNOWN}. See {@link #trusted}.
  *
  * @param status          what the record said
  * @param source          which record answered, e.g. "postgres replica"
@@ -47,6 +48,10 @@ public record RecordAnswer(ApplyStatus status, String source, Instant checkedAt,
         NO_WATERMARK,
         /** The answer is older than the policy accepts. */
         TOO_OLD,
+        /** The answer is dated later than now plus the allowed clock skew, so its age can't be trusted. */
+        FUTURE_DATED,
+        /** Too many record checks are already outstanding; this one wasn't started. */
+        OVERLOADED,
         /** The record wasn't asked (e.g. provenance as it stood when the finding was raised). */
         NOT_ASKED
     }
@@ -75,12 +80,18 @@ public record RecordAnswer(ApplyStatus status, String source, Instant checkedAt,
         return new RecordAnswer(ApplyStatus.UNKNOWN, source, checkedAt, null, null, why, detail);
     }
 
+    /** As {@link #trusted(Instant, Duration, Duration)}, allowing no clock skew. */
+    public RecordAnswer trusted(Instant now, Duration maxAge) {
+        return trusted(now, maxAge, Duration.ZERO);
+    }
+
     /**
      * What the answer establishes at {@code now}. Presence stands as given. Absence stands only if it
-     * covers the required history and is no older than {@code maxAge}; otherwise it is UNKNOWN, with
-     * the reason. An UNKNOWN answer stays UNKNOWN.
+     * covers the required history, is no older than {@code maxAge}, and is dated no later than
+     * {@code now + maxClockSkew}; otherwise it is UNKNOWN, with the reason. An UNKNOWN answer stays
+     * UNKNOWN.
      */
-    public RecordAnswer trusted(Instant now, Duration maxAge) {
+    public RecordAnswer trusted(Instant now, Duration maxAge, Duration maxClockSkew) {
         if (status != ApplyStatus.NOT_APPLIED) {
             return this;
         }
@@ -95,7 +106,14 @@ public record RecordAnswer(ApplyStatus status, String source, Instant checkedAt,
         }
         if (checkedAt == null || now != null && maxAge != null && Duration.between(checkedAt, now).compareTo(maxAge) > 0) {
             return new RecordAnswer(ApplyStatus.UNKNOWN, source, checkedAt, coveredThrough, requiredThrough, Unknown.TOO_OLD,
-                    "the answer is older than " + maxAge.toMillis() + " ms");
+                    checkedAt == null ? "the answer has no time" : "the answer is older than " + maxAge.toMillis() + " ms");
+        }
+        Duration skew = maxClockSkew == null ? Duration.ZERO : maxClockSkew;
+        if (now != null && checkedAt.isAfter(now.plus(skew))) {
+            // A negative age would otherwise pass the age check.
+            return new RecordAnswer(ApplyStatus.UNKNOWN, source, checkedAt, coveredThrough, requiredThrough, Unknown.FUTURE_DATED,
+                    "the answer is dated " + Duration.between(now, checkedAt).toMillis() + " ms in the future, beyond the "
+                            + skew.toMillis() + " ms clock skew allowed");
         }
         return this;
     }

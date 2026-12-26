@@ -17,6 +17,7 @@ import com.eventlens.provenance.FindingProvenance.Evidence;
 import com.eventlens.provenance.RepairDecision.Code;
 import com.eventlens.provenance.RepairDecision.Outcome;
 import com.eventlens.provenance.RepairDecision.Scope;
+import com.eventlens.recovery.GameServerRepairs;
 import com.eventlens.recovery.RecoveryAction;
 import com.eventlens.recovery.RecoveryActionType;
 import com.eventlens.recovery.RecoveryPlanner;
@@ -66,8 +67,10 @@ public class EvidenceGateTest {
         REPLICA_BEHIND(false),
         NO_WATERMARK(false),
         ANSWER_TOO_OLD(false),
+        FUTURE_DATED(false),
         RECORD_DOWN(false),
         RECORD_TIMED_OUT(false),
+        RECORD_OVERLOADED(false),
         NO_RECORD(false),
         NOT_ASKED(false);
 
@@ -85,8 +88,10 @@ public class EvidenceGateTest {
                 case REPLICA_BEHIND -> RecordAnswer.notApplied("replica", NOW, 7L, 9L);
                 case NO_WATERMARK -> RecordAnswer.notApplied("replica", NOW, null, null);
                 case ANSWER_TOO_OLD -> RecordAnswer.notApplied("replica", NOW.minusSeconds(60), 9L, 9L);
+                case FUTURE_DATED -> RecordAnswer.notApplied("replica", NOW.plusSeconds(60), 9L, 9L);
                 case RECORD_DOWN -> RecordAnswer.unknown(RecordAnswer.Unknown.UNAVAILABLE, "replica", NOW, "connection refused");
                 case RECORD_TIMED_OUT -> RecordAnswer.unknown(RecordAnswer.Unknown.TIMED_OUT, "replica", NOW, "no answer in 200 ms");
+                case RECORD_OVERLOADED -> RecordAnswer.unknown(RecordAnswer.Unknown.OVERLOADED, null, NOW, "32 checks outstanding");
                 case NO_RECORD -> RecordAnswer.unknown(RecordAnswer.Unknown.NO_RECORD, null, null, "no system of record is connected");
             };
         }
@@ -214,6 +219,31 @@ public class EvidenceGateTest {
         assertThat(d.has(Code.RECORD_STALE)).isEqualTo(true);
     }
 
+    /** Review 27 Dec, finding C: a negative age passed the age check. */
+    @Test
+    void anAnswerDatedInTheFutureIsNotProof() {
+        Duration age = Duration.ofSeconds(5), skew = Duration.ofSeconds(1);
+        // Within the allowed clock skew: fine.
+        assertThat(RecordAnswer.notApplied("replica", NOW.plusMillis(500), 9L, 9L).trusted(NOW, age, skew).status())
+                .isEqualTo(ApplyStatus.NOT_APPLIED);
+        // Beyond it: not proof, however current it claims to be.
+        RecordAnswer future = RecordAnswer.notApplied("replica", NOW.plusSeconds(60), 9L, 9L).trusted(NOW, age, skew);
+        assertThat(future.status()).isEqualTo(ApplyStatus.UNKNOWN);
+        assertThat(future.unknown()).isEqualTo(RecordAnswer.Unknown.FUTURE_DATED);
+        // Presence stays proof whatever its date: denying a repeat is the safe direction.
+        assertThat(RecordAnswer.applied("replica", NOW.plusSeconds(60), 3L).trusted(NOW, age, skew).status())
+                .isEqualTo(ApplyStatus.APPLIED);
+
+        // Through the gate: a record whose clock runs a minute fast can't approve a re-scoring.
+        Clock fast = Clock.fixed(NOW.plusSeconds(60), ZoneOffset.UTC);
+        ReplicatedRecord record = new ReplicatedRecord(fast).catchUp();
+        Room room = new Room(record);
+        room.answerLeftWaiting("turn-1");
+        RepairDecision d = only(GATE.decide(room.plan(), room.provenance()), RecoveryActionType.REQUEST_REEVALUATION);
+        assertThat(d.outcome()).isEqualTo(Outcome.ESCALATE);
+        assertThat(d.has(Code.RECORD_STALE)).isEqualTo(true);
+    }
+
     // ------------------------------------------------------------------ criterion 3
 
     @Test
@@ -266,6 +296,81 @@ public class EvidenceGateTest {
                 .isEqualTo(true);
     }
 
+    /** Review 27 Dec, finding B: a timed-out check must be cancelled, not left running. */
+    @Test
+    void aTimedOutCheckIsCancelled() throws InterruptedException {
+        java.util.concurrent.CountDownLatch cancelled = new java.util.concurrent.CountDownLatch(1);
+        SystemOfRecord interruptible = new SystemOfRecord() {
+            @Override
+            public RecordAnswer scored(String turnId) {
+                try {
+                    Thread.sleep(10_000);
+                } catch (InterruptedException e) {
+                    cancelled.countDown();
+                }
+                return RecordAnswer.notApplied("slow", NOW, 1L, 1L);
+            }
+
+            @Override
+            public RecordAnswer applied(long sequence) {
+                return scored(null);
+            }
+        };
+        RecordAnswer a = SystemOfRecord.bounded(interruptible, Duration.ofMillis(100), 4, CLOCK).scored("turn-1");
+        assertThat(a.unknown()).isEqualTo(RecordAnswer.Unknown.TIMED_OUT);
+        assertThat(cancelled.await(2, java.util.concurrent.TimeUnit.SECONDS)).as("the slow call was interrupted").isEqualTo(true);
+    }
+
+    /**
+     * Review 27 Dec, finding B: a record that hangs must not tie up an unbounded number of checks.
+     * A call that ignores interruption keeps its slot until it really returns.
+     */
+    @Test
+    void outstandingChecksAreCapped() throws InterruptedException {
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicInteger started = new java.util.concurrent.atomic.AtomicInteger();
+        SystemOfRecord stuck = new SystemOfRecord() {
+            @Override
+            public RecordAnswer scored(String turnId) {
+                started.incrementAndGet();
+                boolean done = false;
+                while (!done) {
+                    try {
+                        done = release.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                    } catch (InterruptedException ignored) {
+                        // like a blocked socket read: interruption doesn't end it
+                    }
+                }
+                return RecordAnswer.notApplied("stuck", NOW, 1L, 1L);
+            }
+
+            @Override
+            public RecordAnswer applied(long sequence) {
+                return scored(null);
+            }
+        };
+        SystemOfRecord bounded = SystemOfRecord.bounded(stuck, Duration.ofMillis(50), 2, CLOCK);
+        assertThat(bounded.scored("turn-1").unknown()).isEqualTo(RecordAnswer.Unknown.TIMED_OUT);
+        assertThat(bounded.scored("turn-2").unknown()).isEqualTo(RecordAnswer.Unknown.TIMED_OUT);
+        // Both calls are still stuck, so a third isn't started.
+        long t0 = System.nanoTime();
+        RecordAnswer third = bounded.scored("turn-3");
+        long tookMs = (System.nanoTime() - t0) / 1_000_000;
+        assertThat(third.unknown()).isEqualTo(RecordAnswer.Unknown.OVERLOADED);
+        assertThat(started.get()).as("calls started").isEqualTo(2);
+        assertThat(tookMs < 50).as("refused at once, took " + tookMs + " ms").isEqualTo(true);
+
+        // Once the stuck calls end, their slots come back.
+        release.countDown();
+        RecordAnswer later = null;
+        for (int i = 0; i < 100 && (later == null || later.unknown() == RecordAnswer.Unknown.OVERLOADED); i++) {
+            Thread.sleep(20);
+            later = bounded.scored("turn-4");
+        }
+        assertThat(later.status()).isEqualTo(ApplyStatus.NOT_APPLIED);
+        assertThat(started.get()).isEqualTo(3);
+    }
+
     @Test
     void withNoRecordConnectedARescoreIsEscalatedNotAllowed() {
         Room room = new Room(SystemOfRecord.NONE);
@@ -279,8 +384,8 @@ public class EvidenceGateTest {
 
     @Test
     void unknownNeverAuthorisesARepairThatReachesOthers() {
-        Set<TurnState> unknown = EnumSet.of(TurnState.REPLICA_BEHIND, TurnState.NO_WATERMARK, TurnState.ANSWER_TOO_OLD,
-                TurnState.RECORD_DOWN, TurnState.RECORD_TIMED_OUT, TurnState.NO_RECORD, TurnState.NOT_ASKED);
+        Set<TurnState> unknown = EnumSet.of(TurnState.REPLICA_BEHIND, TurnState.NO_WATERMARK, TurnState.ANSWER_TOO_OLD, TurnState.FUTURE_DATED,
+                TurnState.RECORD_DOWN, TurnState.RECORD_TIMED_OUT, TurnState.RECORD_OVERLOADED, TurnState.NO_RECORD, TurnState.NOT_ASKED);
         int checked = 0;
         for (TurnState state : unknown) {
             for (Support support : Support.values()) {
@@ -357,6 +462,10 @@ public class EvidenceGateTest {
         assertThat(d.evaluatedAt() != null).as("evaluated at").isEqualTo(true);
         assertThat(d.requiresHumanApproval()).as("needs a person").isEqualTo(d.outcome() == Outcome.ESCALATE);
         assertThat(d.action().automatic()).as("automatic").isEqualTo(d.outcome() == Outcome.ALLOW);
+        assertThat(d.idempotencyKey() != null && d.idempotencyKey().startsWith("eventlens-")).as("idempotency key").isEqualTo(true);
+        if (d.outcome() != Outcome.DENY && EvidenceGate.CONFIRM_ABSENCE_BEFORE.contains(d.action().type())) {
+            assertThat(d.preconditions().size()).as("a precondition per turn").isEqualTo(d.action().turnIds().size());
+        }
         Set<Code> blocking = EnumSet.of(Code.PLAN_REQUIRES_APPROVAL, Code.NO_PROVENANCE, Code.INCOMPLETE_EVIDENCE, Code.UNCORROBORATED,
                 Code.NO_SYSTEM_OF_RECORD, Code.RECORD_UNAVAILABLE, Code.RECORD_TIMED_OUT, Code.RECORD_STALE, Code.RECORD_NOT_ASKED);
         boolean blocked = d.reasons().stream().anyMatch(r -> blocking.contains(r.code()));
@@ -422,6 +531,152 @@ public class EvidenceGateTest {
         assertThat(decisions.get(1).outcome()).isEqualTo(Outcome.ESCALATE);
         assertThat(decisions.get(1).action().turnIds()).isEqualTo(List.of("turn-3"));
         assertThat(decisions.get(1).has(Code.RECORD_STALE)).isEqualTo(true);
+    }
+
+    // ------------------------------------------------------------------ time of check vs time of use (review 27 Dec, finding A)
+
+    /** The race the review describes, shown happening: ALLOW, then another worker scores, then a blind executor scores again. */
+    @Test
+    void anAllowRunBlindlyCanStillScoreATurnTwice() {
+        ReplicatedRecord server = new ReplicatedRecord(CLOCK).catchUp();
+        Room room = new Room(server);
+        room.answerLeftWaiting("turn-1");
+        RepairDecision d = only(GATE.decide(room.plan(), room.provenance()), RecoveryActionType.REQUEST_REEVALUATION);
+        assertThat(d.outcome()).isEqualTo(Outcome.ALLOW);
+
+        server.commitScore("turn-1");          // another worker scores it after the check
+        server.scoreUnconditionally("turn-1"); // the executor acts on the earlier ALLOW
+        assertThat(server.scoringEffects("turn-1")).as("scored twice").isEqualTo(2);
+    }
+
+    @Test
+    void theConditionalOperationClosesTheRace() {
+        ReplicatedRecord server = new ReplicatedRecord(CLOCK).catchUp();
+        Room room = new Room(server);
+        room.answerLeftWaiting("turn-1");
+        RepairDecision d = only(GATE.decide(room.plan(), room.provenance()), RecoveryActionType.REQUEST_REEVALUATION);
+
+        server.commitScore("turn-1"); // the same race
+        Map<String, GameServerRepairs.Result> ran = GameServerRepairs.run(d, server, false);
+        assertThat(ran.get("turn-1")).isEqualTo(GameServerRepairs.Result.ALREADY_APPLIED);
+        assertThat(server.scoringEffects("turn-1")).as("scored once").isEqualTo(1);
+    }
+
+    @Test
+    void runningTheSameAllowManyTimesAtOnceHasOneEffect() throws Exception {
+        ReplicatedRecord server = new ReplicatedRecord(CLOCK).catchUp();
+        Room room = new Room(server);
+        room.answerLeftWaiting("turn-1");
+        RepairDecision d = only(GATE.decide(room.plan(), room.provenance()), RecoveryActionType.REQUEST_REEVALUATION);
+
+        int executors = 32;
+        java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(executors);
+        List<java.util.concurrent.Future<GameServerRepairs.Result>> results = new ArrayList<>();
+        try {
+            for (int i = 0; i < executors; i++) {
+                results.add(pool.submit(() -> {
+                    go.await();
+                    return GameServerRepairs.run(d, server, false).get("turn-1");
+                }));
+            }
+            go.countDown();
+            int applied = 0;
+            for (var r : results) {
+                if (r.get(5, java.util.concurrent.TimeUnit.SECONDS) == GameServerRepairs.Result.APPLIED) applied++;
+            }
+            assertThat(applied).isEqualTo(1);
+        } finally {
+            pool.shutdownNow();
+        }
+        assertThat(server.scoringEffects("turn-1")).isEqualTo(1);
+    }
+
+    /**
+     * Two different repairs (different keys, e.g. raised on two findings) racing on one turn: the key
+     * can't help, so the check and the effect must be one atomic step at the server. This tests the
+     * simulated server's contract; the PostgreSQL testbed must pass the same test.
+     */
+    @Test
+    void differentRepairsRacingOnOneTurnStillScoreItOnce() throws Exception {
+        for (int round = 0; round < 20; round++) {
+            ReplicatedRecord server = new ReplicatedRecord(CLOCK).catchUp();
+            int executors = 32;
+            java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(executors);
+            try {
+                List<java.util.concurrent.Future<GameServerRepairs.Result>> results = new ArrayList<>();
+                for (int i = 0; i < executors; i++) {
+                    String key = "repair-" + i;
+                    results.add(pool.submit(() -> {
+                        go.await();
+                        return server.rescoreIfUnscored("turn-1", key);
+                    }));
+                }
+                go.countDown();
+                for (var r : results) {
+                    r.get(5, java.util.concurrent.TimeUnit.SECONDS);
+                }
+            } finally {
+                pool.shutdownNow();
+            }
+            assertThat(server.scoringEffects("turn-1")).as("round " + round).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void decisionsCarryWhatMustStillHoldAndAStableKey() {
+        ReplicatedRecord server = new ReplicatedRecord(CLOCK).catchUp();
+        Room room = new Room(server);
+        room.answerLeftWaiting("turn-1");
+        RepairDecision first = only(GATE.decide(room.plan(), room.provenance()), RecoveryActionType.REQUEST_REEVALUATION);
+        RepairDecision again = only(GATE.decide(room.plan(), room.provenance()), RecoveryActionType.REQUEST_REEVALUATION);
+        assertThat(first.preconditions().size()).isEqualTo(1);
+        assertThat(first.preconditions().get(0).target()).isEqualTo("turn turn-1");
+        assertThat(first.preconditions().get(0).mustBe()).isEqualTo(ApplyStatus.NOT_APPLIED);
+        assertThat(first.preconditions().get(0).observed().contains("NOT_APPLIED through commit 0 of 0")).isEqualTo(true);
+        assertThat(again.idempotencyKey()).as("the same repair proposed again").isEqualTo(first.idempotencyKey());
+
+        // Split decisions are different repairs, with different keys.
+        Map<String, TurnState> turns = new LinkedHashMap<>();
+        turns.put("turn-1", TurnState.CONFIRMED_UNSCORED);
+        turns.put("turn-2", TurnState.REPLICA_BEHIND);
+        Case c = rescoreCase(turns, Support.SERVER, true);
+        List<RepairDecision> split = GATE.decide(c.plan(), c.provenance());
+        assertThat(split.get(0).idempotencyKey().equals(split.get(1).idempotencyKey())).isEqualTo(false);
+
+        // A denied repair has nothing to run, and refuses to. (Until the replica replays the new
+        // score, the gate escalates instead: absence on a lagging copy proves nothing.)
+        server.commitScore("turn-1");
+        assertThat(only(GATE.decide(room.plan(), room.provenance()), RecoveryActionType.REQUEST_REEVALUATION).outcome())
+                .isEqualTo(Outcome.ESCALATE);
+        server.catchUp();
+        RepairDecision denied = only(GATE.decide(room.plan(), room.provenance()), RecoveryActionType.REQUEST_REEVALUATION);
+        assertThat(denied.outcome()).isEqualTo(Outcome.DENY);
+        assertThat(denied.preconditions().isEmpty()).isEqualTo(true);
+        assertThat(refuses(() -> GameServerRepairs.run(denied, server, true))).isEqualTo(true);
+    }
+
+    @Test
+    void anEscalatedRepairRunsOnlyOnceAPersonApproves() {
+        Room room = new Room(SystemOfRecord.NONE);
+        room.answerLeftWaiting("turn-1");
+        RepairDecision held = only(GATE.decide(room.plan(), room.provenance()), RecoveryActionType.REQUEST_REEVALUATION);
+        assertThat(held.outcome()).isEqualTo(Outcome.ESCALATE);
+        ReplicatedRecord server = new ReplicatedRecord(CLOCK);
+        assertThat(refuses(() -> GameServerRepairs.run(held, server, false))).isEqualTo(true);
+        // Approved, it still runs conditionally.
+        assertThat(GameServerRepairs.run(held, server, true).get("turn-1")).isEqualTo(GameServerRepairs.Result.APPLIED);
+        assertThat(held.preconditions().get(0).observed().contains("NO_RECORD")).isEqualTo(true);
+    }
+
+    private static boolean refuses(Runnable run) {
+        try {
+            run.run();
+            return false;
+        } catch (IllegalStateException refused) {
+            return true;
+        }
     }
 
     // ------------------------------------------------------------------ helpers

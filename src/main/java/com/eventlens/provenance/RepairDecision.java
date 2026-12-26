@@ -8,6 +8,14 @@ import java.util.List;
 /**
  * The evidence gate's decision on one proposed repair, with everything an operator needs to see why.
  *
+ * <p><b>What ALLOW means.</b> ALLOW authorises the repair on the evidence as observed at
+ * {@code evaluatedAt}. It is not a guarantee that running it later can't repeat an effect: between
+ * the check and the run, another worker may score the turn. So a repair with
+ * {@code preconditions} must be run through an operation that checks them atomically where the
+ * effect happens, at the game server, with the decision's {@code idempotencyKey}
+ * ({@link com.eventlens.recovery.GameServerRepairs}). EventLens plans and authorises repairs; it
+ * doesn't execute them.
+ *
  * @param outcome               ALLOW (approved to run automatically), DENY (must not run) or ESCALATE
  *                              (a person decides)
  * @param action                the repair this decision covers, as it would run: trimmed of anything
@@ -21,16 +29,33 @@ import java.util.List;
  * @param requiresHumanApproval true exactly when the outcome is ESCALATE
  * @param policyVersion         the policy that decided, e.g. {@code evidence-gate/1 (fresh-record)}
  * @param evaluatedAt           when it decided
+ * @param preconditions         what must still hold when the repair runs, checked atomically by the
+ *                              operation that runs it (e.g. "turn T is still unscored"). Empty for
+ *                              repairs that are safe to repeat, and for DENY
+ * @param idempotencyKey        a stable key for this repair: the same repair proposed again gets the
+ *                              same key, so the system running it can refuse to run it twice
  */
 public record RepairDecision(Outcome outcome, RecoveryAction action, Scope scope, List<Reason> reasons,
                              List<String> supportingEvidence, List<String> contradictingEvidence, List<String> recordEvidence,
-                             boolean evidenceComplete, boolean requiresHumanApproval, String policyVersion, Instant evaluatedAt) {
+                             boolean evidenceComplete, boolean requiresHumanApproval, String policyVersion, Instant evaluatedAt,
+                             List<Precondition> preconditions, String idempotencyKey) {
 
     public RepairDecision {
         reasons = List.copyOf(reasons);
         supportingEvidence = List.copyOf(supportingEvidence);
         contradictingEvidence = List.copyOf(contradictingEvidence);
         recordEvidence = List.copyOf(recordEvidence);
+        preconditions = preconditions == null ? List.of() : List.copyOf(preconditions);
+    }
+
+    /**
+     * Something that must still be true when the repair runs.
+     *
+     * @param target   what it is about, e.g. "turn turn-7"
+     * @param mustBe   the state it must still be in, e.g. NOT_APPLIED
+     * @param observed what the gate saw when it decided (the record's answer, or "not asked")
+     */
+    public record Precondition(String target, ApplyStatus mustBe, String observed) {
     }
 
     public enum Outcome {
@@ -96,7 +121,7 @@ public record RepairDecision(Outcome outcome, RecoveryAction action, Scope scope
         RECORD_UNAVAILABLE,
         /** The record didn't answer in time. */
         RECORD_TIMED_OUT,
-        /** The record's answer of "not applied" doesn't cover enough history, has no watermark, or is too old. */
+        /** The record's answer of "not applied" doesn't cover enough history, has no watermark, is too old, or is dated in the future. */
         RECORD_STALE,
         /** The record wasn't asked, or gave no usable answer. */
         RECORD_NOT_ASKED

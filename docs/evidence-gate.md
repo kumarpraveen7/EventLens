@@ -43,10 +43,16 @@ covers. So a `NOT_APPLIED` answer carries two commit positions:
 - `coveredThrough`: the last commit the answering copy had applied;
 - `requiredThrough`: the primary's position when the question was asked.
 
-The gate trusts the absence only if both are present, `coveredThrough >= requiredThrough`, and the
-answer is no older than 5 s (`RecordAnswer.trusted`). Otherwise it is `UNKNOWN`, with the reason
-(`NOT_CAUGHT_UP`, `NO_WATERMARK` or `TOO_OLD`). **Absence in a stale replica is UNKNOWN, not
-NOT_APPLIED.**
+The gate trusts the absence only if all of these hold (`RecordAnswer.trusted`):
+
+- both positions are present, and `coveredThrough >= requiredThrough`;
+- the answer is no older than 5 s;
+- it is dated no more than 1 s in the future (clock skew; settings `max-record-answer-age-ms` and
+  `max-clock-skew-ms`).
+
+Otherwise it is `UNKNOWN`, with the reason: `NOT_CAUGHT_UP`, `NO_WATERMARK`, `TOO_OLD` or
+`FUTURE_DATED`. Before the fourth review (26 Dec), a future-dated answer had a negative age and
+passed. **Absence in a stale replica is UNKNOWN, not NOT_APPLIED.**
 
 For the PostgreSQL testbed (planned for 18–31 Jan), the two positions map onto WAL positions:
 
@@ -57,10 +63,27 @@ For the PostgreSQL testbed (planned for 18–31 Jan), the two positions map onto
 The order matters. The query's snapshot is taken after step 2, so it includes everything up to
 `coveredThrough`. This is the design; it hasn't been run against PostgreSQL yet.
 
-`SystemOfRecord.withTimeout` asks the record on its own virtual thread. If no answer arrives in
-time, the result is `UNKNOWN (TIMED_OUT)`. A record that throws gives `UNKNOWN (UNAVAILABLE)`;
-before, a failure read as "not applied". `SystemOfRecord.NONE`, used when no record is connected,
-answers `UNKNOWN (NO_RECORD)`.
+**Asking the record safely.** `SystemOfRecord.bounded` (and `withTimeout`, its default form) asks
+the record on its own virtual thread:
+
+- **Timeout.** If no answer arrives in time, the caller gets `UNKNOWN (TIMED_OUT)`, and the thread is
+  interrupted, which cancels an interruptible call.
+- **Cap.** At most 32 checks can be outstanding. A check's slot is freed only when its call really
+  returns, so a call that ignores interruption (a blocked socket read) still counts. Past the cap,
+  the caller gets `UNKNOWN (OVERLOADED)` at once, and nothing new is started. A hung database
+  therefore costs at most 32 threads, not one per request.
+- **Failure.** A record that throws gives `UNKNOWN (UNAVAILABLE)`. Before 26 Dec, a failure read as
+  "not applied".
+
+`SystemOfRecord.NONE`, used when no record is connected, answers `UNKNOWN (NO_RECORD)`.
+
+**Requirements for the PostgreSQL record (testbed).** The cap bounds what EventLens spends; it
+can't end a database call. The JDBC implementation still needs:
+
+- a statement timeout (`Statement.setQueryTimeout`, or `statement_timeout`) shorter than the gate's
+  timeout;
+- a bounded connection pool with an acquisition timeout;
+- cancellation of a timed-out statement (`Statement.cancel`).
 
 ## 3. The decision policy (`evidence-gate/1`)
 
@@ -81,7 +104,33 @@ Each proposed repair is judged on its own, by who it reaches:
 | **ESCALATE** | Anything else. The plan requires a person (`PLAN_REQUIRES_APPROVAL`), there is no provenance (`NO_PROVENANCE`), evidence is incomplete (`INCOMPLETE_EVIDENCE`) or uncorroborated (`UNCORROBORATED`), or the record can't confirm absence (`NO_SYSTEM_OF_RECORD`, `RECORD_UNAVAILABLE`, `RECORD_TIMED_OUT`, `RECORD_STALE`, `RECORD_NOT_ASKED`). |
 
 **ALLOW is never "not denied".** Each ALLOW names positive grounds, and an ALLOW of a repair
-reaching others cites corroboration and complete evidence. A re-scoring of several turns is judged
+reaching others cites corroboration and complete evidence.
+
+**What ALLOW means, and doesn't.** ALLOW authorises a repair on the evidence as observed at
+`evaluatedAt`. It is not a guarantee that running it later can't repeat an effect. A race shows why:
+
+1. The gate checks turn 42, and the record says NOT_APPLIED.
+2. Another worker scores turn 42.
+3. An executor acting on the earlier ALLOW scores it again.
+
+The 5 s freshness window narrows this gap but doesn't close it
+(`anAllowRunBlindlyCanStillScoreATurnTwice` shows the double score). So each decision also carries:
+
+- **`preconditions`**: what must still hold when the repair runs. For a re-scoring, that is "turn T
+  is NOT_APPLIED", with what the gate observed.
+- **`idempotencyKey`**: a stable key derived from the room, the repair, the finding and exactly what
+  the repair touches. The same repair proposed again gets the same key.
+
+A repair with preconditions must run through an operation that checks them in the same transaction
+as the effect, at the game server. That operation is `GameServerRepairs.rescoreIfUnscored(turn,
+key)`. It does nothing if the turn already has a score (`ALREADY_APPLIED`) or the key was already
+used (`DUPLICATE_REQUEST`). `GameServerRepairs.run` runs a decision this way: it refuses a DENY, and
+runs an ESCALATE only once a person has approved it.
+
+In PostgreSQL this is one transaction, with a unique constraint on the turn's score and one on the
+key. A conflict on either changes nothing. The simulated server (`simulation.ReplicatedRecord`)
+implements the contract; the real game server would have to. EventLens itself still only plans and
+authorises. A re-scoring of several turns is judged
 turn by turn. When the record confirms some turns and not others, the result is two decisions: ALLOW
 for the confirmed turns, ESCALATE for the rest.
 
@@ -110,7 +159,9 @@ For example, the live `evaluator` demo returns this for the re-scoring (abridged
   ],
   "evidenceComplete": true,
   "requiresHumanApproval": true,
-  "policyVersion": "evidence-gate/1 (fresh-record, k=2)"
+  "policyVersion": "evidence-gate/1 (fresh-record, k=2)",
+  "preconditions": [ { "target": "turn turn-1", "mustBe": "NOT_APPLIED", "observed": "record (unnamed): UNKNOWN (NO_RECORD)" } ],
+  "idempotencyKey": "eventlens-…"
 }
 ```
 
@@ -188,16 +239,32 @@ column is now produced by the gate, with identical numbers.
 | 5. Every decision has reasons and evidence references | `everyDecisionNamesItsReasonsAndEvidence`, `EvidenceGateEvaluationTest` (all 100,056 decisions), `EventIngestControllerTest.repairDecisionsExplainTheRepairPlan`. |
 | 6. Each repair is judged on its own scope | `eachRepairIsJudgedOnItsOwnScope` (one player: the snapshot to their phone runs, the re-scoring waits), `aRescoreOfSeveralTurnsIsJudgedTurnByTurn`. |
 
-**Do the tests catch real mistakes?** Six deliberate breakages were each tried, then reverted:
+The fourth review (26 Dec) raised four findings. Three are fixed and tested; the fourth is for the
+testbed.
+
+| Finding | Tests (`EvidenceGateTest`) |
+|---|---|
+| A. Time of check vs time of use | `anAllowRunBlindlyCanStillScoreATurnTwice` (the race, shown happening), `theConditionalOperationClosesTheRace`, `runningTheSameAllowManyTimesAtOnceHasOneEffect` (32 executors, one key), `differentRepairsRacingOnOneTurnStillScoreItOnce` (32 executors with different keys, 20 rounds), `decisionsCarryWhatMustStillHoldAndAStableKey`, `anEscalatedRepairRunsOnlyOnceAPersonApproves`. Every decision in the evaluation also carries a key, and a precondition per turn for re-scorings. |
+| B. A timeout didn't cancel the call | `aTimedOutCheckIsCancelled`, `outstandingChecksAreCapped` (a call that ignores interruption keeps its slot until it ends; past the cap, UNKNOWN at once) |
+| C. Future-dated answers passed | `anAnswerDatedInTheFutureIsNotProof`; future-dated answers are also in the criterion 1, 4 and 5 sweeps. |
+| D. Idempotency assumptions unverified | Not testable in the simulation. It is a testbed acceptance test (§6). |
+
+**Do the tests catch real mistakes?** Eleven deliberate breakages were each tried, then reverted:
 
 - trusting a lagging replica;
 - letting UNKNOWN turns through;
 - not trimming scored turns;
 - skipping corroboration;
 - reading a record failure as "not applied";
-- allowing a whole re-scoring when any turn is confirmed.
+- allowing a whole re-scoring when any turn is confirmed;
+- removing the clock-skew check;
+- not cancelling a timed-out call;
+- freeing a slot at the timeout instead of when the call ends;
+- a server operation that doesn't check the score at run time;
+- a server whose check and effect aren't one atomic step.
 
-Each was caught by at least one of the tests above.
+Each was caught by at least one of the tests above. The last needed the different-keys test: with
+one shared key, the key check alone hid it.
 
 ## 6. Limits and what comes next
 
@@ -209,8 +276,15 @@ Each was caught by at least one of the tests above.
 - **The running app has no record**, so it escalates every re-scoring. That is the intended
   fail-closed default. A deployment would connect the game server's database through
   `SystemOfRecord`, with answers scoped to the room.
-- **The idempotency assumptions** (§3) are assumptions. In a real deployment each must be checked,
-  or the repair must be moved into `CONFIRM_ABSENCE_BEFORE`.
+- **The idempotency assumptions** (§3) are assumptions. An idempotency key existing is not proof that
+  the consumer enforces it. The testbed must deliver each "safe to repeat" repair twice, and
+  concurrently, and show one business effect. A repair that fails must be moved into
+  `CONFIRM_ABSENCE_BEFORE`.
+- **The conditional contract exists only in the simulated server.** Claims about duplicate-free
+  remediation hold only where the game server offers `rescoreIfUnscored` atomically. Until the
+  testbed's PostgreSQL implementation passes `differentRepairsRacingOnOneTurnStillScoreItOnce`,
+  the paper should say ALLOW authorises on a recent observation, not that EventLens makes
+  duplicate remediation safe.
 - **Comparison with taint-based sanitisation is planned, not done** (11–17 Jan).
   - AIOpsShield (Pasquini et al., USENIX Security 2026) masks the telemetry fields its set-up finds
     a user can control.

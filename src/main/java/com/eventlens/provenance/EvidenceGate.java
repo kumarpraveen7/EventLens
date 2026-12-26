@@ -81,19 +81,28 @@ public final class EvidenceGate {
      * @param minIndependentApps different authenticated players needed to corroborate a claim on their own
      * @param proof              what proves an effect is absent
      * @param maxRecordAnswerAge oldest record answer accepted as proof of absence
+     * @param maxClockSkew       how far in the future a record answer may be dated (clocks differ a
+     *                           little); later than that, it is not proof
      */
-    public record Settings(int minIndependentApps, Proof proof, Duration maxRecordAnswerAge) {
+    public record Settings(int minIndependentApps, Proof proof, Duration maxRecordAnswerAge, Duration maxClockSkew) {
+        public static final Duration DEFAULT_MAX_AGE = Duration.ofSeconds(5);
+        public static final Duration DEFAULT_MAX_CLOCK_SKEW = Duration.ofSeconds(1);
         public static final Settings DEFAULT = new Settings(ProvenanceGuard.DEFAULT_MIN_INDEPENDENT_APPS, Proof.FRESH_RECORD,
-                Duration.ofSeconds(5));
+                DEFAULT_MAX_AGE, DEFAULT_MAX_CLOCK_SKEW);
 
         public Settings {
             minIndependentApps = Math.max(1, minIndependentApps);
             proof = proof == null ? Proof.FRESH_RECORD : proof;
-            maxRecordAnswerAge = maxRecordAnswerAge == null ? Duration.ofSeconds(5) : maxRecordAnswerAge;
+            maxRecordAnswerAge = maxRecordAnswerAge == null ? DEFAULT_MAX_AGE : maxRecordAnswerAge;
+            maxClockSkew = maxClockSkew == null ? DEFAULT_MAX_CLOCK_SKEW : maxClockSkew;
+        }
+
+        public Settings(int minIndependentApps, Proof proof, Duration maxRecordAnswerAge) {
+            this(minIndependentApps, proof, maxRecordAnswerAge, null);
         }
 
         public Settings withProof(Proof p) {
-            return new Settings(minIndependentApps, p, maxRecordAnswerAge);
+            return new Settings(minIndependentApps, p, maxRecordAnswerAge, maxClockSkew);
         }
     }
 
@@ -223,8 +232,8 @@ public final class EvidenceGate {
             RecordAnswer asked = p.turnAnswers().get(turn);
             RecordAnswer answer = (asked == null
                     ? RecordAnswer.unknown(RecordAnswer.Unknown.NOT_ASKED, null, null, "the record wasn't asked")
-                    : asked).trusted(now, settings.maxRecordAnswerAge());
-            d.record("turn " + turn + ": " + answer.reference());
+                    : asked).trusted(now, settings.maxRecordAnswerAge(), settings.maxClockSkew());
+            d.record(turn, answer);
             if (answer.status() == ApplyStatus.NOT_APPLIED) {
                 confirmed.add(turn);
             } else {
@@ -271,6 +280,7 @@ public final class EvidenceGate {
         private final Scope scope;
         private final Instant now;
         private final List<String> recordEvidence = new ArrayList<>();
+        private final Map<String, String> observed = new LinkedHashMap<>();
 
         Decider(RecoveryAction proposed, FindingProvenance p, Scope scope, Instant now) {
             this.proposed = proposed;
@@ -279,12 +289,13 @@ public final class EvidenceGate {
             this.now = now;
             if (p != null) {
                 p.sequenceAnswers().forEach((q, a) -> recordEvidence.add("event #" + q + ": "
-                        + a.trusted(now, settings.maxRecordAnswerAge()).reference()));
+                        + a.trusted(now, settings.maxRecordAnswerAge(), settings.maxClockSkew()).reference()));
             }
         }
 
-        void record(String line) {
-            recordEvidence.add(line);
+        void record(String turn, RecordAnswer answer) {
+            recordEvidence.add("turn " + turn + ": " + answer.reference());
+            observed.put(turn, answer.reference());
         }
 
         RepairDecision finish(RecoveryAction action, List<Reason> basis, List<Reason> blockers, boolean heldOnPlayersWord) {
@@ -312,8 +323,29 @@ public final class EvidenceGate {
             List<String> supporting = p == null ? List.of(proposed.eventId()) : p.supportingEventIds();
             List<String> contradicting = p == null ? List.of()
                     : p.settledBy().entrySet().stream().map(e -> e.getKey() + ": " + e.getValue()).toList();
+            List<RepairDecision.Precondition> preconditions = outcome == Outcome.DENY || !CONFIRM_ABSENCE_BEFORE.contains(runs.type())
+                    ? List.of()
+                    : runs.turnIds().stream().map(t -> new RepairDecision.Precondition("turn " + t, ApplyStatus.NOT_APPLIED,
+                    observed.getOrDefault(t, "not asked"))).toList();
             return new RepairDecision(outcome, runs, scope, reasons, supporting, contradicting, recordEvidence,
-                    p != null && !p.incomplete(), outcome == Outcome.ESCALATE, policyVersion(), now);
+                    p != null && !p.incomplete(), outcome == Outcome.ESCALATE, policyVersion(), now, preconditions,
+                    idempotencyKey(runs));
+        }
+    }
+
+    /**
+     * A stable key for a repair: the room, the repair, the finding it answers, and exactly what it
+     * would touch. The same repair proposed again (a later request, another instance) gets the same
+     * key; a repair of different turns gets a different one.
+     */
+    public static String idempotencyKey(RecoveryAction a) {
+        String identity = String.join("|", String.valueOf(a.streamId()), a.type().name(), String.valueOf(a.eventId()),
+                String.join(",", a.turnIds()), a.sequences().stream().map(String::valueOf).collect(Collectors.joining(",")));
+        try {
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256").digest(identity.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return "eventlens-" + java.util.HexFormat.of().formatHex(digest, 0, 12);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is always available", e);
         }
     }
 
@@ -331,9 +363,9 @@ public final class EvidenceGate {
         }
         return switch (a.unknown()) {
             case NO_RECORD -> Code.NO_SYSTEM_OF_RECORD;
-            case UNAVAILABLE -> Code.RECORD_UNAVAILABLE;
+            case UNAVAILABLE, OVERLOADED -> Code.RECORD_UNAVAILABLE;
             case TIMED_OUT -> Code.RECORD_TIMED_OUT;
-            case NOT_CAUGHT_UP, NO_WATERMARK, TOO_OLD -> Code.RECORD_STALE;
+            case NOT_CAUGHT_UP, NO_WATERMARK, TOO_OLD, FUTURE_DATED -> Code.RECORD_STALE;
             case NOT_ASKED -> Code.RECORD_NOT_ASKED;
         };
     }

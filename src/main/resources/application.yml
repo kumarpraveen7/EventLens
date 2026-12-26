@@ -45,6 +45,8 @@ eventlens:
     # A record answer of "not scored" older than this isn't proof. No record is connected yet, so
     # every re-scoring is escalated to a person (reason NO_SYSTEM_OF_RECORD).
     max-record-answer-age-ms: 5000
+    # ...and one dated more than this in the future isn't proof either (clocks differ a little).
+    max-clock-skew-ms: 1000
   diagnosis:
     # Empty = rule-based diagnosis. To diagnose with a language model instead, set a model spec,
     # e.g. ollama:qwen2.5:7b (local, free) or openai:gpt-4o-mini (needs OPENAI_API_KEY).

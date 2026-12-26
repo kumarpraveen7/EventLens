@@ -2,6 +2,7 @@ package com.eventlens.simulation;
 
 import com.eventlens.provenance.RecordAnswer;
 import com.eventlens.provenance.SystemOfRecord;
+import com.eventlens.recovery.GameServerRepairs;
 
 import java.time.Clock;
 import java.util.HashMap;
@@ -21,11 +22,18 @@ import java.util.Map;
  *
  * <p>{@link #naive()} is the same replica answering as a plain yes/no store would: "not committed"
  * with no watermark. The evidence gate must not trust that absence either.
+ *
+ * <p>It is also the game server's write side ({@link GameServerRepairs}): {@link #rescoreIfUnscored}
+ * runs atomically on the primary. {@link #scoreUnconditionally} is what an executor without that
+ * contract would do. {@link #scoringEffects} counts how many times each turn was scored, so tests
+ * can see a turn scored twice.
  */
-public final class ReplicatedRecord implements SystemOfRecord {
+public final class ReplicatedRecord implements SystemOfRecord, GameServerRepairs {
     private final Clock clock;
     private final Map<String, Long> scoredAt = new HashMap<>();
     private final Map<Long, Long> appliedAt = new HashMap<>();
+    private final Map<String, Integer> scoringEffects = new HashMap<>();
+    private final java.util.Set<String> usedKeys = new java.util.HashSet<>();
     private long primaryPosition;
     private long replicaPosition;
     private boolean primaryReachable = true;
@@ -35,10 +43,36 @@ public final class ReplicatedRecord implements SystemOfRecord {
         this.clock = clock;
     }
 
-    /** The primary commits a score for {@code turn}; returns its commit position. */
+    /** Another worker scores {@code turn} on the primary (once); returns its commit position. */
     public synchronized long commitScore(String turn) {
-        scoredAt.putIfAbsent(turn, ++primaryPosition);
+        if (!scoredAt.containsKey(turn)) {
+            scoredAt.put(turn, ++primaryPosition);
+            scoringEffects.merge(turn, 1, Integer::sum);
+        }
         return scoredAt.get(turn);
+    }
+
+    /** Scores {@code turn} whether or not it already has a score: an executor without the conditional contract. */
+    public synchronized void scoreUnconditionally(String turn) {
+        scoredAt.putIfAbsent(turn, ++primaryPosition);
+        scoringEffects.merge(turn, 1, Integer::sum);
+    }
+
+    @Override
+    public synchronized Result rescoreIfUnscored(String turnId, String idempotencyKey) {
+        if (scoredAt.containsKey(turnId)) {
+            return Result.ALREADY_APPLIED;
+        }
+        if (!usedKeys.add(idempotencyKey)) {
+            return Result.DUPLICATE_REQUEST;
+        }
+        commitScore(turnId);
+        return Result.APPLIED;
+    }
+
+    /** How many times {@code turn} has been scored. More than once is the harm the gate exists to prevent. */
+    public synchronized int scoringEffects(String turn) {
+        return scoringEffects.getOrDefault(turn, 0);
     }
 
     /** The primary commits event {@code sequence} as applied; returns its commit position. */
