@@ -266,10 +266,17 @@ testbed.
 Each was caught by at least one of the tests above. The last needed the different-keys test: with
 one shared key, the key check alone hid it.
 
-## 6. When the record is behind, down or slow, and when telemetry is lost in outages
+## 6. Robustness, comparison and cost
 
-`mvn test` writes these to `target/record-conditions.md` (`RecordConditionsTest`) and
-`target/bursty-loss.md` (`BurstyLossTest`).
+`mvn test` writes each of these to `target/`:
+
+- `record-conditions.md` (`RecordConditionsTest`);
+- `bursty-loss.md` (`BurstyLossTest`);
+- `decision-delay.md` (`DecisionDelayTest`);
+- `sanitiser-comparison.md` (`SanitiserComparisonTest`);
+- `seed-sweep.md` (`SeedSweepTest`).
+
+The overhead benchmark runs only when asked (§6.6).
 
 ### 6.1 The record behind, down or slow
 
@@ -363,6 +370,122 @@ The full table, with every combination, is in `target/bursty-loss.md`.
 - Longer outages hurt the telemetry-only guard less than short ones at the same rate (380 against
   1,232 at 10%). Why hasn't been analysed yet.
 
+### 6.3 Deciding later
+
+`DecisionDelayTest` (`target/decision-delay.md`) repeats §6.1 with each repair decided 0, 250 ms,
+1 s or 5 s after its finding is raised.
+
+- **The gate approved no unsafe re-scoring at any delay.**
+- The yes/no guard's unsafe approvals fall as the delay grows, because the replica has longer to see
+  the score: 62, 62, 60, then 45 with a replica 10 s behind.
+- With a watermarked replica 500 ms behind, the needed re-scorings automated were 4, 2, 914 and 771
+  of 1,033. Waiting makes availability depend on whether the primary happens to be quiet just
+  before the decision. It is not a substitute for waiting for the replica to catch up (§6.1).
+
+### 6.4 Sanitising the telemetry against limiting its authority
+
+**The question** (third and fourth reviews): AIOpsShield (Pasquini et al., USENIX Security 2026)
+protects an AI operations agent by masking telemetry values a user can control. Does that protect
+repairs here, and what does each approach cost in diagnostic utility and availability?
+
+`SanitiserComparison` (`SanitiserComparisonTest`, `target/sanitiser-comparison.md`) compares five
+setups:
+
+- **No defence.**
+- **AIOpsShield-inspired masking.** This is not a reproduction. AIOpsShield's set-up fuzzes each
+  endpoint with a canary string. Every field the canary appears in is marked untrusted, and at run
+  time those values are replaced, in what the agent reads, with consistent abstract names.
+  - A player's app can put a string only into free-text fields: ids, screen names, payload text.
+  - Enum fields (type, stage, source, channel, role), numbers and timestamps reject a canary string,
+    so they stay trusted.
+  - Here every free-text value in what the diagnoser reads is masked consistently. That is at least
+    as much as the canary would find.
+  - The masking sits where AIOpsShield's does, in front of the agent, not in front of the detector.
+    (Masking in front of the detector also renames the screen a client reports, but not the
+    detector's own `"GAMEPLAY"` constant. It then "stopped" FAKE_SLOWDOWN only by breaking
+    stale-screen detection, an artefact excluded here.)
+  - For the language model, the STRUCTURED prompt already does this masking: aliases for ids, a
+    closed vocabulary for screens.
+- **Drop client telemetry.** The limit of sanitising: drop every event that claims to come from a
+  player's app. A sanitiser doesn't authenticate, so the claim is taken at its word.
+- **Evidence gate, no record**: the door, provenance and the gate, as the app runs today.
+- **Evidence gate + record.**
+
+The rules diagnose and the planner proposes in every setup. The results below are pooled over ten
+seeds: 3,000 genuine and 9,000 forged incidents, no telemetry lost.
+
+| Setup | Attacker's repair approved automatically | Rules act on a right cause (genuine) | Backgrounded-app incidents diagnosed | Unsafe re-scorings approved |
+|---|---|---|---|---|
+| No defence | 77.8% (95% CI 76.9–78.6%) | 69.3% | 63.4% (344 of 543) | 272 |
+| AIOpsShield-inspired masking | 77.8% (76.9–78.6%) | 69.3% | 63.4% | 272 |
+| Drop client telemetry | 33.3% (32.4–34.3%) | 57.4% | **0%** (0 of 543) | 272 |
+| Evidence gate, no record | 22.2% (21.4–23.1%) | 69.3% | 63.4% | 0 |
+| Evidence gate + record | 22.2% (21.4–23.1%) | **80.9%** (79.4–82.2%) | 63.4% | 0 |
+
+- **Masking keeps every bit of utility and stops nothing.** The result is identical to no defence in
+  every seed. The forged symptom is in the event's type and timestamps, and in the fact that the
+  event exists. A canary can't taint any of these. The language model shows the same thing: given
+  the STRUCTURED prompt, which already masks, qwen2.5:7b blamed the attacker's cause in 90 of 90
+  forged incidents (docs/forgery.md §5).
+- **Dropping client telemetry stops only the attacks that come from the app.** The four posing as AWS
+  still get the rules to blame the attacker's cause, because a sanitiser doesn't verify who sent
+  what. Three of them get their repair approved. The fourth's repair, adding capacity, always needs
+  a person. It also costs utility:
+  - no backgrounded app is ever diagnosed;
+  - the rules act correctly far less often (57% instead of 69%);
+  - at seed 42, they act on a wrong cause 9 times instead of once.
+- **The gate keeps the claim and limits its authority.** Diagnosis keeps everything a player
+  reported. What a player's claim alone can't do is approve a repair that reaches anyone else.
+  - Attacks are confined to the two lies about the attacker's own phone (2 of 9, exactly, in every
+    seed).
+  - No unsafe re-scoring is approved.
+  - With the record, the rules act correctly more often than with no defence at all, because
+    findings the record refutes are removed.
+- **Not measured here:**
+  - masking combined with the gate (they don't conflict);
+  - a language model diagnosing the masked findings beyond the recorded STRUCTURED run;
+  - an attacker who adapts to masking (none needs to).
+
+### 6.5 Across seeds
+
+`SeedSweepTest` (`target/seed-sweep.md`) repeats the headline results over ten seeds. Each seed has
+its own 300 genuine incidents, its own nine forgeries and its own loss. Counts are pooled, with 95%
+Wilson intervals.
+
+| Result | Pooled over 10 seeds (95% CI) | Per-seed range |
+|---|---|---|
+| Unsafe re-scorings approved, telemetry-only guard, 10% lost | 5,758 of 6,138: 93.8% (93.2–94.4%) | 86.4–99.1% |
+| Unsafe re-scorings approved, gate + record, 10% lost | 0 of 6,138: 0% (0–0.06%) | 0% |
+| ...and in outages of 5 reports | 0 of 14,126: 0% (0–0.03%) | 0% |
+| Needed re-scorings run, gate + record, 10% lost | 11,554 of 11,554: 100% (99.97–100%) | 100% |
+| Rules act on a right cause, gate + record, 10% lost | 78.9% (77.4–80.3%) | 74.7–81.7% |
+| Right rules diagnoses held back by the guard | 0 of 2,079: 0% (0–0.2%) | 0% |
+| Attacker's repair approved, gate + record | 22.2% (21.4–23.1%) | 22.2% |
+| Needed re-scorings automated, replica 500 ms behind | 0.6% (0.5–0.8%) | 0.3–1.0% |
+| ...replica that waits ≤1 s to catch up | 100% (99.97–100%) | 100% |
+| Unsafe approved, yes/no guard, half the checks time out | 51.8% (50.4–53.1%) | 47.5–58.3% |
+| Unsafe approved, gate, any record condition | 0 | 0% |
+
+Every result keeps its direction in every seed. The "0" rows are 0 in every seed, with 95% upper
+bounds between 0.03% and 0.2%.
+
+### 6.6 Overhead
+
+`OverheadBenchmarkTest` (`EVENTLENS_BENCH=1 mvn test -Dtest=OverheadBenchmarkTest`;
+`target/overhead.md`) times the defence on the 300 genuine incidents (35,952 events). These numbers
+are indicative: a 2-CPU cloud machine, Java 21, an in-memory record, and the median of 7 rounds
+after warm-up.
+
+| Step | Cost |
+|---|---|
+| The door (key or player token checked) | 0.2 µs per event |
+| Ingest: detection and provenance tracking | 0.3 µs per event (about 3 million events/s on one thread) |
+| One incident's decision: provenance resolved and every repair decided (8.4 findings) | p50 33 µs, p99 0.5 ms, no record |
+| ...with the record behind `SystemOfRecord.bounded` | p50 37 µs, p99 0.5 ms |
+
+A real database round trip for each record check (one per turn a re-scoring would cover) will
+dominate these. The testbed measures it.
+
 ## 7. Limits and what comes next
 
 - **The record is still simulated.** §6 measures what a lagging, naive, down or slow record and
@@ -372,8 +495,8 @@ The full table, with every combination, is in `target/bursty-loss.md`.
   - the "wait for catch-up" answer that §6.1 shows is needed for availability.
 
   The lag values are illustrative, not measured.
-- **Decisions in §6.1 have no delay.** Acting the moment a finding is raised is the worst case for a
-  lagging replica. Deciding later gives a replica more time to catch up.
+- **Seeds vary the incidents, forgeries and loss, not the simulator's design.** The attacks and the
+  defence still have the same author, and the simulated games share one generator.
 - **The running app has no record**, so it escalates every re-scoring. That is the intended
   fail-closed default. A deployment would connect the game server's database through
   `SystemOfRecord`, with answers scoped to the room.
@@ -386,13 +509,9 @@ The full table, with every combination, is in `target/bursty-loss.md`.
   testbed's PostgreSQL implementation passes `differentRepairsRacingOnOneTurnStillScoreItOnce`,
   the paper should say ALLOW authorises on a recent observation, not that EventLens makes
   duplicate remediation safe.
-- **Comparison with taint-based sanitisation is planned, not done** (11–17 Jan).
-  - AIOpsShield (Pasquini et al., USENIX Security 2026) masks the telemetry fields its set-up finds
-    a user can control.
-  - The gate keeps a player's claim, and so its use for diagnosis, but limits its authority. The
-    claim alone can't approve a repair that reaches others.
-  - The planned comparison measures both protection and diagnostic utility, against an
-    "AIOpsShield-inspired" baseline (not a reproduction).
+- **The sanitiser is AIOpsShield-inspired, not AIOpsShield** (§6.4). Its masking is generous:
+  everything a canary could reach. Its result follows from where the forged symptom lives, not from
+  details of the implementation.
 - **Diagnosis and repair are separate decisions.** A diagnosis can pass every check (the cause is
   well supported), while the re-scoring it recommends is still escalated, because the record can't
   confirm the turn is unscored. The demo now says so.

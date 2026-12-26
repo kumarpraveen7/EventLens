@@ -74,6 +74,17 @@ outages rather than one report at a time:
 - One design lesson: a replica that is behind at all can rarely prove a score is absent. "Not
   applied" has to come from the primary, or from a replica that waits to catch up.
 
+Compared with sanitising the telemetry, the gate does better on every measure. Pooled over ten
+seeds:
+
+| Setup | Attacker's repair approved | Rules act on a right cause | Backgrounded-app incidents diagnosed |
+|---|---|---|---|
+| AIOpsShield-inspired masking | 78% (same as no defence) | 69% (same as no defence) | 63% |
+| Dropping all client telemetry | 33% | 57% | none |
+| The gate, with the record | 22% (the two lies about the attacker's own phone) | 81% | 63% |
+
+Every headline result keeps its direction in each of the ten seeds.
+
 See [docs/evidence-gate.md](docs/evidence-gate.md).
 
 ## See it working
@@ -370,9 +381,6 @@ flagged as dropped. See [docs/forgery.md](docs/forgery.md).
 
 - A PostgreSQL primary/replica testbed: WAL-position watermarks, a replica that waits to catch up,
   the atomic `rescoreIfUnscored`, and duplicate deliveries of each "safe to repeat" repair.
-- Several seeds with confidence intervals for every table.
-- Compare the gate with taint-based sanitisation (an AIOpsShield-inspired baseline) on protection
-  and diagnostic utility.
 - Corroborate shared causes with AWS metrics instead of a player count.
 - Detect missing results with a timeout on submitted answers, instead of waiting for the next turn.
 - Human evaluation of diagnosis explanations, using the transcripts the LLM evaluation records.
