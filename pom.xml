@@ -39,6 +39,14 @@
             <artifactId>spring-boot-starter-test</artifactId>
             <scope>test</scope>
         </dependency>
+        <!-- Only for PostgresTestbedTest (skipped unless EVENTLENS_PG_PRIMARY is set): the PostgreSQL
+             record and game-server operations are written against java.sql alone. -->
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+            <version>42.7.10</version>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>

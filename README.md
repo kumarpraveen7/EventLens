@@ -85,7 +85,18 @@ seeds:
 
 Every headline result keeps its direction in each of the ten seeds.
 
-See [docs/evidence-gate.md](docs/evidence-gate.md).
+The same comparison runs on a real PostgreSQL 16 primary and streaming replica
+(`scripts/pg-testbed.sh`), with lag injected by pausing the replica's replay. Over 1,000 turns
+whose score report was lost (514 really scored):
+
+- the telemetry-only guard approved all 514 unsafe re-scorings;
+- a guard taking the replica's plain yes/no approved 212;
+- the gate approved none, reading from the primary or the replica.
+
+Every approved re-scoring then ran through the PostgreSQL `rescoreIfUnscored`, and no turn was
+scored twice. The record's watermarks are PostgreSQL's own WAL positions.
+
+See [docs/evidence-gate.md](docs/evidence-gate.md) (§6.7 for the testbed).
 
 ## See it working
 
@@ -379,8 +390,8 @@ flagged as dropped. See [docs/forgery.md](docs/forgery.md).
 
 ## Next project steps
 
-- A PostgreSQL primary/replica testbed: WAL-position watermarks, a replica that waits to catch up,
-  the atomic `rescoreIfUnscored`, and duplicate deliveries of each "safe to repeat" repair.
+- Connect `PostgresRecord` to the running app, and measure lag under load and over a network
+  rather than by pausing replay.
 - Corroborate shared causes with AWS metrics instead of a player count.
 - Detect missing results with a timeout on submitted answers, instead of waiting for the next turn.
 - Human evaluation of diagnosis explanations, using the transcripts the LLM evaluation records.

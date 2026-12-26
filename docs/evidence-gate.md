@@ -276,7 +276,8 @@ one shared key, the key check alone hid it.
 - `sanitiser-comparison.md` (`SanitiserComparisonTest`);
 - `seed-sweep.md` (`SeedSweepTest`).
 
-The overhead benchmark runs only when asked (§6.6).
+The overhead benchmark (§6.6) and the PostgreSQL testbed (§6.7, `postgres-testbed.md`) run only
+when asked.
 
 ### 6.1 The record behind, down or slow
 
@@ -484,31 +485,133 @@ after warm-up.
 | ...with the record behind `SystemOfRecord.bounded` | p50 37 µs, p99 0.5 ms |
 
 A real database round trip for each record check (one per turn a re-scoring would cover) will
-dominate these. The testbed measures it.
+dominate these. On the PostgreSQL testbed, with the database on the same machine, one check took
+p50 0.04–0.07 ms and p99 0.13–0.23 ms (§6.7). A network between EventLens and the database adds
+its round trips to that.
+
+### 6.7 On a real PostgreSQL primary and replica
+
+**Set-up.** `scripts/pg-testbed.sh start` starts a PostgreSQL 16 primary and one streaming replica
+(made with `pg_basebackup -R`) on the same machine. `PostgresTestbedTest` runs against them when
+`EVENTLENS_PG_PRIMARY` and `EVENTLENS_PG_REPLICA` are set (the commands are in the script). The
+code is in `record/`:
+
+- `PostgresRecord`: the game server's database as the system of record;
+- `PostgresGameServer`: the game server's tables and its atomic operations, a stand-in for the real
+  backend;
+- `ConnectionPool`: a bounded pool with statement, connect and read timeouts.
+
+**How the record answers on PostgreSQL.** The watermarks are PostgreSQL's own WAL positions, so
+the game server needs no extra bookkeeping:
+
+1. `requiredThrough`: `pg_current_wal_flush_lsn()` on the primary. Every commit acknowledged
+   before the question is at or below it.
+2. `coveredThrough`: `pg_last_wal_replay_lsn()` on the replica.
+3. The query. Its snapshot is taken after step 2, so it sees everything replayed up to there.
+
+It reads in one of three ways: `PRIMARY`, `REPLICA` (once), or `REPLICA_WAIT` (polls the replay
+position until it reaches `requiredThrough`, within a budget). A failure is UNKNOWN, never "not
+committed".
+
+**The acceptance tests all pass:**
+
+| Test | What happened |
+|---|---|
+| Stale | Replay paused, score committed on the primary. The replica said "not committed" with `coveredThrough` < `requiredThrough`: UNKNOWN (NOT_CAUGHT_UP), so ESCALATE. The yes/no guard and the telemetry-only guard both approved re-scoring the scored turn. After replay resumed: DENY (ALREADY_APPLIED). With replay resuming 100 ms into a check allowed to wait 1 s, the check waited and found the score. |
+| Unavailable | Replica unreachable: UNKNOWN (UNAVAILABLE), ESCALATE. Primary unreachable: the replica's presence still denies; its absence has no watermark, so ESCALATE. |
+| Slow | The table locked on the primary (as a migration might). `SystemOfRecord.bounded` with 300 ms answered TIMED_OUT; the gate escalated (RECORD_TIMED_OUT). The cancelled call ended at once and freed its slot. The server stopped the abandoned query about 210 ms later, because each connection sets `client_connection_check_interval` to 250 ms. Without it, the query ran on until its 2 s statement timeout. |
+| Race, different keys | 32 threads, each with its own key, 20 rounds: each round 1 APPLIED, 31 ALREADY_APPLIED, one score. One key from 32 threads: 1 APPLIED, 31 DUPLICATE_REQUEST. The evaluator's late score racing 16 repairs: one score. Control: 32 unconditional scorings gave 32 scores, so the count can see the harm. |
+| Safe to repeat | An idempotent consumer (a unique key per applied event): delivered twice, one effect; delivered by 32 threads at once, one effect. |
+
+Seven deliberate breakages were each caught:
+
+- the replica ignoring the primary's position;
+- the wait never waiting;
+- a failed check answering "not committed";
+- the score insert overwriting instead of refusing;
+- the request key not recorded;
+- the consumer applying every delivery;
+- no server-side limit on a stuck query.
+
+**The comparison, repeated on the real database.** Each turn's score report is lost. Other rooms
+write meanwhile, so the WAL moves. Half the turns really were scored. For 40%, the replica is
+behind (replay paused); for about half of those, replay resumes 100 ms into the waiting check,
+and for the rest it stays paused past the 250 ms budget. Every policy decides the same turn.
+Pooled over 5 seeds × 200 turns (`EVENTLENS_PG_SEED`):
+
+| Policy | Unsafe re-scorings approved | Needed re-scorings approved | Needed, held for a person |
+|---|---|---|---|
+| Telemetry-only guard | 514 of 514 (100%, 95% CI 99.3–100%) | 486 of 486 | 0 |
+| Gate, taking the replica's plain yes/no | 212 of 514 (41.2%, 95% CI 37.1–45.6%) | 486 of 486 | 0 |
+| Gate, replica, no wait | 0 of 514 (95% CI 0–0.74%) | 300 of 486 (61.7%) | 186 |
+| Gate, replica, wait ≤ 250 ms | 0 of 514 | 395 of 486 (81.3%) | 91 |
+| Gate, primary | 0 of 514 | 486 of 486 | 0 |
+
+Then every approved re-scoring, from every policy, ran through `rescoreIfUnscored`. In each seed,
+no turn was scored twice and none was left unscored. So the two layers do different jobs: the
+gate keeps unsafe repairs from being approved, and the conditional operation keeps an approved one
+from doing harm if the turn was scored in the meantime.
+
+The yes/no guard's 41% follows from the set-up: it approves exactly the scored turns whose replica
+was behind (40% here). The no-wait replica holds back every needed re-scoring whose replica was
+behind; waiting recovers the ones whose lag ended within the budget. These are the shapes §6.1
+found in simulation, now from PostgreSQL's own replication.
+
+**What the real database showed that the model didn't:**
+
+- **Lag right after a commit is common, even on one machine.** Read at once, without waiting, the
+  replica was behind in 149 of 602 checks (24.8%, 95% CI 21.5–28.4%). This depends on timing, so it
+  varies between runs: a second run on a fresh testbed gave 159 of 602 (26.4%). EventLens decides
+  later than that in the app (the checkpoint deadline is 2 s), so this is not the lag the gate
+  would usually meet. It does show that "the replica is normally caught up" can't stand in for a
+  watermark.
+- **Locks replicate.** A lock taken on the primary is replayed on the replica, and replica reads of
+  that table wait until the replica replays the end of the transaction. In development, one test
+  rolled the lock back instead of committing. The next test's replica check then waited for that
+  lock until its 2 s statement timeout, most likely because an abort is not flushed to the WAL at
+  once, so the replica learned of it late. The record answered UNKNOWN and the gate escalated. The
+  test now commits and waits for the replica.
+- **Cancelling has to reach the server.** Interrupting the check ends the call in Java, but the
+  query stays on the server until the server notices. `client_connection_check_interval` makes
+  it notice within 250 ms.
+
+**Limits.**
+
+- Same machine, one replica, trust authentication.
+- Lag is injected by pausing replay, not caused by load or a network.
+- The game-server schema is ours. A real backend must pass the same tests.
+- `requiredThrough` uses the flush position, which assumes `synchronous_commit` is on (the
+  default). With it off, a commit can be acknowledged before its WAL is flushed; read from the
+  primary then.
+- `client_connection_check_interval` needs PostgreSQL 14 or later and a supported OS. Without it,
+  the statement timeout still ends the query.
+- The idempotent consumer is ours. Real SQS or EventBridge redrives are only as safe as the
+  consumer they reach.
 
 ## 7. Limits and what comes next
 
-- **The record is still simulated.** §6 measures what a lagging, naive, down or slow record and
-  outage-style loss cost, but with a model of the database. The PostgreSQL primary/replica testbed
-  (18–31 Jan) must check two things against real replication lag:
-  - the watermark design;
-  - the "wait for catch-up" answer that §6.1 shows is needed for availability.
-
-  The lag values are illustrative, not measured.
+- **The record is real only on the testbed.** §6.1–6.5 use a model of the database. §6.7 repeats
+  the record conditions on PostgreSQL 16 with real streaming replication, and the watermark design
+  and the wait for catch-up hold there. But the lag there is injected (replay paused) on one
+  machine. The lag values in §6.1 are illustrative, not measured.
 - **Seeds vary the incidents, forgeries and loss, not the simulator's design.** The attacks and the
   defence still have the same author, and the simulated games share one generator.
 - **The running app has no record**, so it escalates every re-scoring. That is the intended
   fail-closed default. A deployment would connect the game server's database through
   `SystemOfRecord`, with answers scoped to the room.
 - **The idempotency assumptions** (§3) are assumptions. An idempotency key existing is not proof that
-  the consumer enforces it. The testbed must deliver each "safe to repeat" repair twice, and
-  concurrently, and show one business effect. A repair that fails must be moved into
+  the consumer enforces it. On the testbed, a consumer that enforces a unique key per event gives
+  one effect for duplicate and concurrent deliveries (§6.7). That shows the assumption can be met,
+  not that a given queue's consumer meets it. A repair whose consumer doesn't must be moved into
   `CONFIRM_ABSENCE_BEFORE`.
-- **The conditional contract exists only in the simulated server.** Claims about duplicate-free
-  remediation hold only where the game server offers `rescoreIfUnscored` atomically. Until the
-  testbed's PostgreSQL implementation passes `differentRepairsRacingOnOneTurnStillScoreItOnce`,
-  the paper should say ALLOW authorises on a recent observation, not that EventLens makes
-  duplicate remediation safe.
+- **The conditional contract is implemented twice: in the simulated server and on PostgreSQL**
+  (`PostgresGameServer`, unique keys on the turn's score and on the request key). The PostgreSQL
+  version passes the different-keys race with 32 threads (§6.7). Claims about duplicate-free
+  remediation still hold only where the game server offers `rescoreIfUnscored` atomically. The
+  paper can say this is achievable on a standard database, and should say what the backend must
+  provide.
+- **The running app still has no record connected.** `PostgresRecord` exists and is tested, but the
+  app doesn't configure one, and the PostgreSQL driver is a test dependency only.
 - **The sanitiser is AIOpsShield-inspired, not AIOpsShield** (§6.4). Its masking is generous:
   everything a canary could reach. Its result follows from where the forged symptom lives, not from
   details of the implementation.
