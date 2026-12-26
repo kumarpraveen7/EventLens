@@ -95,6 +95,20 @@ simulated (§5).
 | GUEST_PARTICIPATION_BYPASS | 94 | 100% | 94% / 100% / **100%** | 6.3 / 0.1 / **0.1** | 1.0 / **1.0** |
 | **All player-visible modes** | **1,169** | **85%** | **79% / 93% / 100%** | **20.7 / 7.3 / 1.1** | **2.1 / 0.8** |
 
+**Across ten seeds** (`OlderTablesSeedTest`, `target/seed-sweep-older.md`: seeds 1–10, 2,000 new
+sessions each, 11,958 player-visible faults), the player ends in the right state:
+
+| Recovery | Pooled | 95% interval | Per seed |
+|---|---|---|---|
+| None | 76.8% | 76.0–77.5% | 74.4–78.7% |
+| Snapshot resync | 91.5% | 91.0–92.0% | 90.5–92.7% |
+| Targeted | 100% | 99.97–100% | 100% in every seed |
+
+Seed 42's 79% / 93% sits just above the range of seeds 1–10, so the gap between no recovery and
+targeted recovery is if anything a little wider than the table shows. Per mode, the pattern is the
+same in every seed. Snapshot resync never fixes `MISSING_BACKEND_RESPONSE` (0%), and without
+recovery `CHAT_ORDER_DRIFT` never ends right (0%).
+
 ## 4. What the results show
 
 **Targeted recovery leaves every player in the right state.** It ends correct in all 1,169

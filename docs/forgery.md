@@ -203,6 +203,8 @@ The rule underneath: **one player's word alone can't trigger anything that affec
 | FAKE_CHAT_FLOOD | 100% | 100% → 0% | 100% → 0% | 10/10 → 0/10 | the door |
 
 - **No repair that reaches anyone else was approved to run automatically on any of the 900 forged incidents.**
+  Over seeds 1–10 (9,000 forged incidents, `OlderTablesSeedTest`), the same holds: 0 of 9,000
+  (95% CI 0–0.04%). Every attack's row is the same in every seed.
 - The guard alone, without the door, also stops all seven shared-cause attacks. Spoofed AWS events
   that get past the door still arrive through the attacker's app, so they rest on one player's
   word. The two layers are independent.

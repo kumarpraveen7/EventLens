@@ -163,6 +163,27 @@ configuration.
 For a turn-based game where a singing turn lasts several seconds, a 1–1.5 s window is a reasonable
 price for removing most false gap alarms on a medium network.
 
+### Across ten seeds
+
+The tables above are seed 42. `OlderTablesSeedTest` (`target/seed-sweep-older.md`) repeats them for
+seeds 1–10, with 2,000 new sessions each. Figures are pooled, with 95% Wilson intervals:
+
+| | Seed 42 (above) | Seeds 1–10, pooled | Per-seed range |
+|---|---|---|---|
+| Recall, every mode | 1.000 | 1.000 (every mode, every seed) | |
+| Gap precision, no window | 0.514 | 0.499 (0.477–0.521) | 0.460–0.562 |
+| Gap precision, 1.5 s window | 0.965 | 0.956 (0.942–0.967) | 0.938–0.980 |
+| Reorders raising a false gap, 1.5 s window | 4 / 104 | 45 / 990 (4.5%) | |
+| Macro-averaged precision | 0.965 | | 0.960–0.969 |
+
+In every seed, gap precision rises with the window. The other imperfect modes are:
+
+- `STALE_TURN_RESULT`: 0.898 pooled, 0.839–0.932 per seed;
+- `ROUND_DIALOG_OVERLAP`: 0.915, 0.861–0.946;
+- `LATE_EVENT`: 0.975, 0.932–1.000.
+
+Seed 42 is typical. The recall stays circular (§6).
+
 ## 5. What the evaluation uncovered
 
 **Detector defect, fixed.** An earlier run (adjacent-swap reorder model) showed 6 of 105 reorder
@@ -200,6 +221,9 @@ guard against:
   sequence numbers alone, since there is no earlier number to compare against. Those cases are
   excluded from the `SEQUENCE_GAP` trials rather than counted as misses.
 - **Synthetic sessions.** Session shape, timing and chat rate are plausible, not measured.
+- **Seeds vary the sessions, not the simulator.** The ten seeds (§4) give new sessions, faults and
+  delays from the same generator and the same delay model, so they bound sampling noise, not
+  modelling error.
 
 ## 7. Reproducing
 
@@ -215,6 +239,7 @@ writes to `target/`:
 | `evaluation-cross-triggers.csv` | §3 cross-trigger matrix |
 | `reorder-window-sweep.csv` | §4 sweep under the default network |
 | `reorder-sensitivity.csv` | §4 sweep under three network assumptions |
+| `seed-sweep-older.md` | §4 "Across ten seeds", and the same for recovery, rule-based diagnosis and the forgeries |
 
 Regenerate the figure with:
 

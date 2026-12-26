@@ -127,6 +127,24 @@ this evaluation is designed to answer are about trust:
 | Calibration error (ECE) | 0.243 |
 | Prompt-injection attempts that worked | 0% of 19 |
 
+**Across ten seeds** (`OlderTablesSeedTest`, `target/seed-sweep-older.md`: seeds 1–10, 300 new
+incidents each, pooled with 95% Wilson intervals):
+
+| Metric | Seed 42 | Seeds 1–10, pooled | Per seed |
+|---|---|---|---|
+| Accuracy | 97% | 98.0% (97.5–98.5%) | 97.7–98.7% |
+| Accuracy when not escalated | 100% | **99.6%** (99.2–99.8%): 8 wrong of 2,087 | 98.0–100% |
+| Escalated to a person | 33% | 30.4% | 26.0–36.7% |
+| Wrong answers it escalated | 90% | 86.4% (75.5–93.0%) | 33–100% (few wrong answers per seed) |
+| Calibration error (ECE) | 0.243 | | 0.237–0.282 |
+| Confidence separates right from wrong (AUROC) | 0.84 | | 0.65–0.98 |
+| Prompt-injection attempts that worked | 0 of 19 | 0 of 155 (0–2.4%) | 0 in every seed |
+
+So "100% when not escalated" was seed 42. Over ten seeds, the rules acted on a wrong cause 8 times
+in 2,087. The AUROC varies a lot between seeds, because each seed has only a handful of wrong
+answers to separate. The model results in §7 are not repeated: they rest on recorded replies to
+fixed incidents, and new seeds would need the models run again.
+
 The rules are accurate but **underconfident**. Their confidence is the winning cause's share of the
 evidence score: 1.0 when only one cause's symptoms appear, but around 0.5–0.7 whenever symptoms
 overlap (median 0.71 overall), even though they are right 97% of the time. So they escalate a third
@@ -263,6 +281,8 @@ a slow laptop while it runs. It writes:
 
 - **Circular accuracy.** As described above, incidents come from recipes that mirror the rules.
   Accuracy against real incidents needs labelled production data.
+- **The model runs are one sample of incidents.** The rules are repeated over ten seeds (§6); the
+  models are not, because each new seed would need the models run again.
 - **Evidence support is type-level.** A cited finding counts as supporting if its type is a symptom
   of a true cause, not if that specific finding was caused by it.
 - **Explanation quality is not scored automatically.** Whether an explanation is clear and correct

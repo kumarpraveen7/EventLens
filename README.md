@@ -299,7 +299,7 @@ single cause: a reordered event is first reported as a sequence gap.
 
 An optional reorder window (`eventlens.reorder-window-ms`) trades detection delay for precision. On
 a simulated medium network, a 1.5 s window raises sequence-gap precision from 0.51 to 0.96 with no
-loss of recall. Across network conditions, a window near the 95th percentile of reorder delay gives
+loss of recall (0.50 to 0.96 pooled over ten more seeds). Across network conditions, a window near the 95th percentile of reorder delay gives
 the same result.
 
 ![Reorder window trade-off](docs/figures/reorder-window-tradeoff.png)
@@ -317,6 +317,7 @@ simulated sessions into a model of a player's app:
 | Across 1,169 player-visible faults | No recovery | Snapshot resync | Targeted (EventLens) |
 |---|---|---|---|
 | Player ends up seeing the right game | 79% | 93% | **100%** |
+| ...over ten more seeds (11,958 faults) | 77% | 92% | **100%** |
 | Time seeing wrong state, per session | 20.7 s | 7.3 s | **1.1 s** |
 | Recovery messages per session | — | 2.1 | **0.8** |
 
