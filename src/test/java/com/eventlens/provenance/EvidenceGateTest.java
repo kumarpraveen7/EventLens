@@ -410,9 +410,10 @@ public class EvidenceGateTest {
                 }
             }
         }
-        // Per unknown state: 3 single-turn decisions, and 5 mixed ones (a corroborated mixed re-scoring
-        // splits into two decisions; the uncorroborated one stays whole and escalates).
-        assertThat(checked).isEqualTo(8 * unknown.size());
+        // Per unknown state: 3 single-turn decisions, and 4 mixed ones. A mixed re-scoring the server
+        // corroborates splits into two decisions; one resting on players' claims stays whole and escalates,
+        // because players can't show the server holds an answer to re-score.
+        assertThat(checked).isEqualTo(7 * unknown.size());
     }
 
     @Test

@@ -65,8 +65,14 @@ public record FindingProvenance(EventFinding finding, Evidence trigger, List<Evi
      * @param participantId for a player's app, the player who sent it: from their token when the door
      *                      is on, the event's own participant id when it is off. Null when the app
      *                      wasn't identified; all such reports count as one reporter.
+     * @param turnId        the turn the event names, if any. A re-scoring of a turn is corroborated only
+     *                      by evidence that names that turn
      */
-    public record Evidence(String eventId, Reporter reporter, String participantId) {
+    public record Evidence(String eventId, Reporter reporter, String participantId, String turnId) {
+        /** Evidence that names no turn. */
+        public Evidence(String eventId, Reporter reporter, String participantId) {
+            this(eventId, reporter, participantId, null);
+        }
     }
 
     /** The event ids the finding's claim rests on (the trigger's, if the claim was forgotten). */

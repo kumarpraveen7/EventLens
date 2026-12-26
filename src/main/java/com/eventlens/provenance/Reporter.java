@@ -3,6 +3,7 @@ package com.eventlens.provenance;
 import com.eventlens.model.EventSource;
 import com.eventlens.model.EventStage;
 import com.eventlens.model.GameEventRequest;
+import com.eventlens.model.GameEventType;
 
 import java.util.EnumSet;
 import java.util.Set;
@@ -48,6 +49,18 @@ public enum Reporter {
         }
         return APP;
     }
+
+    /**
+     * Event types that move the game's own state: what phase it is in, whose turn it is, whether a
+     * turn was scored, whether the game ended. Only the game server can say these happened. A
+     * player's app reports what it did and what it showed (a buzz-in, an answer, a screen, a
+     * moderator snapshot), never that the server did something.
+     */
+    public static final Set<GameEventType> SERVER_ONLY_TYPES = EnumSet.of(GameEventType.SESSION_CREATED,
+            GameEventType.SESSION_ENDED, GameEventType.ROOM_CREATED, GameEventType.LOBBY_JOINED, GameEventType.GAME_STARTED,
+            GameEventType.GAME_ENDED, GameEventType.ROUND_STARTED, GameEventType.ROUND_ENDED, GameEventType.ROUND_LEADERBOARD_SHOWN,
+            GameEventType.ROUND_LEADERBOARD_CLOSED, GameEventType.TURN_ASSIGNED, GameEventType.TURN_STARTED,
+            GameEventType.ANSWER_VALIDATED, GameEventType.SCORE_UPDATED);
 
     /** True when an event's claims match the channel it arrived on. A mismatch is a spoofed source. */
     public static boolean consistent(GameEventRequest event, Reporter channel) {

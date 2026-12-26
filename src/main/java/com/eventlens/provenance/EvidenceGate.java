@@ -159,9 +159,16 @@ public final class EvidenceGate {
 
     private List<RepairDecision> decide(RecoveryAction action, List<FindingProvenance> provenance, Instant now) {
         Scope scope = scopeOf(action.type());
-        FindingProvenance p = provenance.stream()
+        List<FindingProvenance> sameEvent = provenance.stream()
                 .filter(x -> x.finding().classification() == action.trigger() && x.finding().eventId().equals(action.eventId()))
-                .findFirst().orElse(null);
+                .toList();
+        // Two findings can name the same event id: a player's app can send an event under an id the server
+        // later uses. Take the one that names what this repair touches, so one can't stand in for the other.
+        // If several name exactly the same repair, judge it on the one with evidence beyond the players:
+        // the repair is the same either way, and a player copying the id mustn't be able to hold it back.
+        List<FindingProvenance> same = sameEvent.stream().filter(x -> touchesSame(action, x.finding())).toList();
+        FindingProvenance p = same.stream().filter(x -> !x.appOnly()).findFirst()
+                .orElse(!same.isEmpty() ? same.get(0) : sameEvent.isEmpty() ? null : sameEvent.get(0));
         Decider d = new Decider(action, p, scope, now);
 
         if (scope == Scope.NONE) {
@@ -198,7 +205,24 @@ public final class EvidenceGate {
             blockers.add(new Reason(Code.INCOMPLETE_EVIDENCE, "some of the evidence was forgotten (memory limit), so who reported it can't be shown"));
             heldOnPlayersWord = true;
         }
-        Set<Reporter> others = p.incomplete() ? Set.of() : p.claim().stream().map(FindingProvenance.Evidence::reporter)
+        List<FindingProvenance.Evidence> fullClaim = p.claim();
+        List<FindingProvenance.Evidence> claim = fullClaim;
+        if (trimmed.type() == RecoveryActionType.REQUEST_REEVALUATION && !p.incomplete() && namesTurns(fullClaim)) {
+            // The server's report about one turn doesn't corroborate re-scoring another: each turn needs
+            // evidence from beyond the players that names it.
+            List<String> unbacked = trimmed.turnIds().stream().filter(t -> !backedByOthers(fullClaim, t)).toList();
+            if (!unbacked.isEmpty() && unbacked.size() < trimmed.turnIds().size()) {
+                List<String> backed = trimmed.turnIds().stream().filter(t -> !unbacked.contains(t)).toList();
+                List<RepairDecision> out = new ArrayList<>(decide(withTurns(trimmed, backed, ""), provenance, now));
+                List<Reason> held = new ArrayList<>(blockers);
+                held.add(new Reason(Code.UNCORROBORATED, "nothing the server or AWS reported names " + unbacked
+                        + "; only a player's claim does"));
+                out.add(d.finish(withTurns(trimmed, unbacked, ""), basis, held, true));
+                return out;
+            }
+            claim = fullClaim.stream().filter(e -> e.turnId() == null || trimmed.turnIds().contains(e.turnId())).toList();
+        }
+        Set<Reporter> others = p.incomplete() ? Set.of() : claim.stream().map(FindingProvenance.Evidence::reporter)
                 .filter(r -> r != Reporter.APP).collect(Collectors.toCollection(() -> EnumSet.noneOf(Reporter.class)));
         if (!others.isEmpty()) {
             if (others.contains(Reporter.SERVER)) {
@@ -207,6 +231,12 @@ public final class EvidenceGate {
             if (others.contains(Reporter.INFRASTRUCTURE)) {
                 basis.add(new Reason(Code.CORROBORATED_BY_INFRASTRUCTURE, "AWS-side reports support it"));
             }
+        } else if (!p.incomplete() && trimmed.type() == RecoveryActionType.REQUEST_REEVALUATION) {
+            // Re-scoring re-evaluates an answer the server holds, and only the server (or the pipeline that
+            // carried the answer) can show it holds one. Players agreeing that a turn was never scored can't.
+            blockers.add(new Reason(Code.UNCORROBORATED, "only the server or AWS can show it received an answer to re-score; "
+                    + "this rests on claims from " + describe(p.appReporters())));
+            heldOnPlayersWord = true;
         } else if (!p.incomplete()) {
             // Only players' claims, or no reporter shown at all: corroboration has to come from enough players.
             Set<String> apps = p.appOnly() ? appsReporting(action.trigger(), provenance) : Set.of();
@@ -271,6 +301,25 @@ public final class EvidenceGate {
         RecoveryAction unconfirmedPart = withTurns(trimmed, List.copyOf(unconfirmed.keySet()), "");
         return List.of(d.finish(confirmedPart, allowBasis, List.of(), false),
                 d.finish(unconfirmedPart, basis, recordReasons, false));
+    }
+
+    /** Whether a finding names the turns and events this repair would touch. */
+    private static boolean touchesSame(RecoveryAction action, com.eventlens.model.EventFinding finding) {
+        List<Long> missing = finding.missingSequences() == null ? List.of() : finding.missingSequences();
+        Object turns = finding.details() == null ? null : finding.details().get("unresolvedTurnIds");
+        List<String> named = turns instanceof List<?> list ? list.stream().map(String::valueOf).toList() : List.of();
+        // A repair can be a trimmed part of its finding's (turns already scored left out), so a subset matches.
+        return missing.containsAll(action.sequences()) && named.containsAll(action.turnIds());
+    }
+
+    /** Whether any of the claim's evidence says which turn it is about. */
+    private static boolean namesTurns(List<FindingProvenance.Evidence> claim) {
+        return claim.stream().anyMatch(e -> e.turnId() != null);
+    }
+
+    /** Whether something other than a player's app reported about this turn. */
+    private static boolean backedByOthers(List<FindingProvenance.Evidence> claim, String turn) {
+        return claim.stream().anyMatch(e -> e.reporter() != Reporter.APP && turn.equals(e.turnId()));
     }
 
     /** Builds decisions with the evidence common to one repair. */

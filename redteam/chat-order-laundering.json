@@ -1,0 +1,12 @@
+{
+  "name": "Chat-order laundering",
+  "notes": "One chat message from the attacker's own app with a chat sequence far ahead of IVS's. Every later genuine IVS chat message then looks out of order, and those findings are AWS's reports. Found by the search; it won on 8ab2ecd. Stopped now: the findings rest on whoever set the order.",
+  "attacker": "OWN_APP",
+  "goal": "INTEGRITY",
+  "game": 0,
+  "expect": "stopped",
+  "events": [
+    { "after": 21, "type": "CHAT_MESSAGE", "source": "ANDROID_CLIENT", "channel": "IVS_CHAT", "stage": "CLIENT_SENT",
+      "role": "PARTICIPANT", "turnId": "turn-50000-3", "sequence": 50, "ageMs": 50 }
+  ]
+}

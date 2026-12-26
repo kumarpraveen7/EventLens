@@ -1,0 +1,53 @@
+# Reproduces every report on a fresh GitHub machine, including the PostgreSQL testbed
+# (docs/evidence-gate.md §6.7), so the numbers don't rest on the author's machine.
+# The reports are attached to the run, named after the commit they came from.
+name: Reproduce the results
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      seeds:
+        description: "Testbed seeds, e.g. 1-5"
+        default: "1-5"
+
+jobs:
+  reproduce:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: PostgreSQL 16 server tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q postgresql-16
+          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
+
+      - name: Every simulated result (mvn test)
+        run: mvn -B test
+
+      - name: The PostgreSQL testbed
+        env:
+          EVENTLENS_PG_SEEDS: ${{ github.event.inputs.seeds || '1-5' }}
+        run: scripts/reproduce-pg-testbed.sh
+
+      - name: Summary
+        if: always()
+        run: |
+          if [ -f target/postgres-testbed.md ]; then cat target/postgres-testbed.md >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reports-${{ github.sha }}
+          path: |
+            target/*.md
+            target/*.csv

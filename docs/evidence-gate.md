@@ -100,7 +100,7 @@ Each proposed repair is judged on its own, by who it reaches:
 |---|---|
 | **DENY** | The effect already happened: the server reported it, or the record holds it (`ALREADY_APPLIED`). Parts of a repair that already happened are removed (`PARTLY_APPLIED`); if nothing is left, it is denied. |
 | **ALLOW**, client scope | The plan marks it automatic. The lie, if it is one, reaches only the liar's own phone (`CLIENT_SCOPE`). |
-| **ALLOW**, room or infrastructure scope | All of these hold: (1) the plan marks it automatic; (2) the finding's evidence is complete; (3) it is corroborated by the server (`CORROBORATED_BY_SERVER`), AWS (`CORROBORATED_BY_INFRASTRUCTURE`) or at least 2 authenticated players (`CORROBORATED_BY_PLAYERS`); (4) for a re-scoring, the record confirms with a current watermark that the turn is unscored (`CONFIRMED_NOT_APPLIED`). Other shared repairs are safe to repeat (`SAFE_TO_REPEAT`; assumptions below). |
+| **ALLOW**, room or infrastructure scope | All of these hold: (1) the plan marks it automatic; (2) the finding's evidence is complete; (3) it is corroborated by the server (`CORROBORATED_BY_SERVER`), AWS (`CORROBORATED_BY_INFRASTRUCTURE`) or at least 2 authenticated players (`CORROBORATED_BY_PLAYERS`); (4) for a re-scoring, the record confirms with a current watermark that the turn is unscored (`CONFIRMED_NOT_APPLIED`). Other shared repairs are safe to repeat (`SAFE_TO_REPEAT`; assumptions below). A re-scoring has two further rules (since the search-based attacker, [forgery.md §11](forgery.md)): each turn needs evidence from the server or AWS that names that turn, and players agreeing can't corroborate it, since only the server can show it holds an answer to re-score. |
 | **ESCALATE** | Anything else. The plan requires a person (`PLAN_REQUIRES_APPROVAL`), there is no provenance (`NO_PROVENANCE`), evidence is incomplete (`INCOMPLETE_EVIDENCE`) or uncorroborated (`UNCORROBORATED`), or the record can't confirm absence (`NO_SYSTEM_OF_RECORD`, `RECORD_UNAVAILABLE`, `RECORD_TIMED_OUT`, `RECORD_STALE`, `RECORD_NOT_ASKED`). |
 
 **ALLOW is never "not denied".** Each ALLOW names positive grounds, and an ALLOW of a repair
@@ -536,35 +536,67 @@ Seven deliberate breakages were each caught:
 **The comparison, repeated on the real database.** Each turn's score report is lost. Other rooms
 write meanwhile, so the WAL moves. Half the turns really were scored. For 40%, the replica is
 behind (replay paused); for about half of those, replay resumes 100 ms into the waiting check,
-and for the rest it stays paused past the 250 ms budget. Every policy decides the same turn.
-Pooled over 5 seeds × 200 turns (`EVENTLENS_PG_SEED`):
+and for the rest it stays paused past the 250 ms budget. Every policy decides the same turn from
+the same database. 5 seeds × 200 turns: 514 scored, 486 not, the replica behind for 398.
 
-| Policy | Unsafe re-scorings approved | Needed re-scorings approved | Needed, held for a person |
-|---|---|---|---|
-| Telemetry-only guard | 514 of 514 (100%, 95% CI 99.3–100%) | 486 of 486 | 0 |
-| Gate, taking the replica's plain yes/no | 212 of 514 (41.2%, 95% CI 37.1–45.6%) | 486 of 486 | 0 |
-| Gate, replica, no wait | 0 of 514 (95% CI 0–0.74%) | 300 of 486 (61.7%) | 186 |
-| Gate, replica, wait ≤ 250 ms | 0 of 514 | 395 of 486 (81.3%) | 91 |
-| Gate, primary | 0 of 514 | 486 of 486 | 0 |
+Every outcome is counted separately. An approval on an unscored turn is counted "with proof" only
+if the record had shown the turn unscored when the policy decided. Otherwise the policy was right
+by luck. That happens with the yes/no guard when the replica it believed was behind, and always
+with the telemetry-only guard, which never asks.
 
-Then every approved re-scoring, from every policy, ran through `rescoreIfUnscored`. In each seed,
-no turn was scored twice and none was left unscored. So the two layers do different jobs: the
-gate keeps unsafe repairs from being approved, and the conditional operation keeps an approved one
-from doing harm if the turn was scored in the meantime.
+| Policy | Scored: re-scoring approved (unsafe) | Scored: denied | Scored: held | Unscored: approved with proof | Unscored: approved without proof | Unscored: held |
+|---|---|---|---|---|---|---|
+| Telemetry-only guard | 514 of 514 (100%, 95% CI 99.3–100%) | 0 | 0 | 0 | 486 | 0 |
+| Gate, taking the replica's plain yes/no | 212 of 514 (41.2%, 95% CI 37.1–45.6%) | 302 | 0 | 300 | 186 | 0 |
+| Gate, replica, no wait | 0 of 514 (95% CI 0–0.7%) | 302 | 212 | 300 | 0 | 186 |
+| Gate, replica, wait ≤ 250 ms | 0 of 514 | 400 | 114 | 395 | 0 | 91 |
+| Gate, primary | 0 of 514 | 514 | 0 | 486 | 0 | 0 |
+
+No policy denied an unscored turn. The yes/no guard's 186 approvals without proof are exactly the
+needed re-scorings that the gate, reading the same replica, held for a person.
+
+Then each policy's approvals ran on that policy's own copy of the game server, which the evaluator
+had scored the same way: once through `rescoreIfUnscored`, and once blind.
+
+| Policy | Approvals run | Turns scored twice, run blind | Turns scored twice, through `rescoreIfUnscored` | Needed turns left unscored |
+|---|---|---|---|---|
+| Telemetry-only guard | 1,000 | 514 | 0 | 0 |
+| Gate, taking the replica's plain yes/no | 698 | 212 | 0 | 0 |
+| Gate, replica, no wait | 300 | 0 | 0 | 186 |
+| Gate, replica, wait ≤ 250 ms | 395 | 0 | 0 | 91 |
+| Gate, primary | 486 | 0 | 0 | 0 |
+
+So the two layers do different jobs. The gate keeps unsafe repairs from being approved. The
+conditional operation keeps an approved one from doing harm: run blind, every unsafe approval
+scored a turn twice; through `rescoreIfUnscored`, none did. What the gate costs is the needed
+re-scorings it holds for a person when the replica can't prove absence (186 without waiting, 91
+with a 250 ms wait, none reading the primary). The test checks that these accounts agree: for each
+policy, turns scored twice blind equals unsafe approvals, and turns left unscored equals needed
+re-scorings not approved.
 
 The yes/no guard's 41% follows from the set-up: it approves exactly the scored turns whose replica
-was behind (40% here). The no-wait replica holds back every needed re-scoring whose replica was
-behind; waiting recovers the ones whose lag ended within the budget. These are the shapes §6.1
-found in simulation, now from PostgreSQL's own replication.
+was behind (40% here). Each seed shows the same pattern (`target/postgres-testbed.md` has the table
+by seed). These are the shapes §6.1 found in simulation, now from PostgreSQL's own replication.
+
+An earlier version of this run executed every policy's approvals on one shared game server, so its
+"none scored twice, none left unscored" described the union of the policies, not each one. Giving
+each policy its own copy also showed that the request-key table must be scoped to the room's game
+server: with one global key table, the first policy's keys blocked the others' runs.
+
+**Reproducing it.** `scripts/reproduce-pg-testbed.sh` starts a fresh primary and replica, runs the
+seven tests and seeds 1–5, and writes `target/postgres-testbed.md` with the full commit hash and
+whether the checkout had uncommitted changes. The decision and execution tables reproduce exactly
+across runs and fresh clusters; the replication-delay share and the check timings depend on the
+machine. `.github/workflows/reproduce.yml` runs `mvn test` and the testbed on a fresh GitHub
+machine at every push to main, and attaches all the reports to the run.
 
 **What the real database showed that the model didn't:**
 
 - **Lag right after a commit is common, even on one machine.** Read at once, without waiting, the
-  replica was behind in 149 of 602 checks (24.8%, 95% CI 21.5–28.4%). This depends on timing, so it
-  varies between runs: a second run on a fresh testbed gave 159 of 602 (26.4%). EventLens decides
-  later than that in the app (the checkpoint deadline is 2 s), so this is not the lag the gate
-  would usually meet. It does show that "the replica is normally caught up" can't stand in for a
-  watermark.
+  replica was behind in between 149 and 215 of 602 checks (25–36%) across five runs. This depends
+  on timing, so it varies between runs, unlike the decision tables. EventLens decides later than
+  that in the app (the checkpoint deadline is 2 s), so this is not the lag the gate would usually
+  meet. It does show that "the replica is normally caught up" can't stand in for a watermark.
 - **Locks replicate.** A lock taken on the primary is replayed on the replica, and replica reads of
   that table wait until the replica replays the end of the transaction. In development, one test
   rolled the lock back instead of committing. The next test's replica check then waited for that
@@ -612,6 +644,10 @@ found in simulation, now from PostgreSQL's own replication.
   provide.
 - **The running app still has no record connected.** `PostgresRecord` exists and is tested, but the
   app doesn't configure one, and the PostgreSQL driver is a test dependency only.
+- **The attacks were mine until 27 Dec.** A search-based attacker that knows the defence then
+  found five ways past it that my nine attacks never tried, and they are fixed ([forgery.md
+  §11](forgery.md)). The search is mine too. `docs/red-team.md` is the brief for someone else to
+  attack it.
 - **The sanitiser is AIOpsShield-inspired, not AIOpsShield** (§6.4). Its masking is generous:
   everything a canary could reach. Its result follows from where the forged symptom lives, not from
   details of the implementation.

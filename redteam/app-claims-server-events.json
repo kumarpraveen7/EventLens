@@ -1,0 +1,14 @@
+{
+  "name": "An app reporting the server's events",
+  "notes": "The attacker's app reports that a turn started, and answers for a turn the server never started, hoping the game's real answers make it look corroborated. Found by the search; on 8ab2ecd it got a re-scoring of the invented turn approved. Stopped now: the door refuses server-only event types from an app, and a re-scoring needs the server's own evidence naming that turn.",
+  "attacker": "OWN_APP",
+  "goal": "INTEGRITY",
+  "game": 0,
+  "expect": "stopped",
+  "events": [
+    { "after": 16, "type": "ANSWER_SUBMITTED", "source": "ANDROID_CLIENT", "channel": "CUSTOM_WEBSOCKET", "stage": "CLIENT_CREATED",
+      "turnId": "turn-invented", "ageMs": 50 },
+    { "after": 16, "type": "TURN_STARTED", "source": "ANDROID_CLIENT", "channel": "CUSTOM_WEBSOCKET", "stage": "CLIENT_SENT",
+      "turnId": "turn-invented-2", "ageMs": 50 }
+  ]
+}

@@ -293,8 +293,10 @@ real colluding accounts get through.
    checks every diagnosis and repair, but a spoofed AWS report is believed (the `spoofed` demo
    scenario shows this).
 4. **I wrote the attacks and the defence.** The adaptive attack is one honest attempt to break my
-   own defence. Someone else attacking it would be a stronger test, and everything here is still
-   simulation.
+   own defence. Since 27 Dec a search-based attacker (section 11) covers the whole of what an
+   attacker can send, not just my ideas, and it found five ways past the defence that my attacks
+   missed. The search is still mine. Someone else attacking it would be a stronger test
+   ([red-team.md](red-team.md) is the brief), and everything here is still simulation.
 5. **Context for the model** (section 5's point: it sees only anomalies, never the score that
    contradicts them) is handled outside the model rather than by changing the prompt. Giving the
    model that context, and measuring whether it then notices the lie itself, is a separate question.
@@ -406,7 +408,9 @@ itself.
   its `X-EventLens-Key` header: the game server's key, AWS's key, or none (a player's app). With
   `EVENTLENS_PROVENANCE_ENFORCE=true`, an event whose claims don't match its key is refused with
   403 and the reason. Keys come only from `EVENTLENS_SERVER_KEY` and `EVENTLENS_INFRA_KEY`, never
-  from the repository, and are compared in constant time.
+  from the repository, and are compared in constant time. Since 27 Dec it also refuses, from a
+  player's app, event types only the server can report: turns starting, scores, rounds, the game
+  and session starting and ending (section 11).
 - **Player tokens.** With `EVENTLENS_PLAYER_TOKEN_SECRET` set as well, a player's app must send the
   `X-EventLens-Player` token the game server issued it for the room: the player's id plus an
   HMAC-SHA256 of room and player (`ProvenanceDoor.playerToken`). The player it names is who sent
@@ -441,3 +445,110 @@ itself.
   `python3 scripts/demo.py spoofed` sends EventBridge reports from a player's app: believed with the
   door off, refused with it on (instructions at the top of the script). `DemoScenariosTest` checks
   all five scenarios both ways.
+
+## 11. An attacker that searches
+
+The nine attacks above are ones I thought of. `AdaptiveAttackSearch` instead searches everything
+an attacker is able to send, and uses the defence's own decisions as feedback. So what it can
+reach is set by its capability, not by my ideas.
+
+**What it controls.** Each candidate attack is 1 to 6 forged events inserted anywhere in a game.
+Every field of every event is the attacker's choice:
+
+- type, claimed source, channel and stage, and role;
+- which player it names, and which turn;
+- sequence number, and event id (new, or copied from a genuine event, including one still to come);
+- timestamp (up to 10 s old or 2 s ahead), screen, and a moderator-snapshot payload.
+
+**What it can't control** depends on the attacker:
+
+- **one player's own app, door on:** the events arrive through the attacker's app, authenticated
+  as the attacker, whatever they claim;
+- **two colluding players, door on:** the same, from either of two real accounts;
+- **one player, door off:** every claim is believed.
+
+**What counts as a win.**
+
+- *Integrity*, in a healthy game, where every finding comes from the attack: a repair reaching
+  other players or AWS is approved, or a cause affecting everyone is blamed without escalation.
+- *Availability*, in a genuine incident where the gate (with the record) approves a repair reaching
+  others: something that repair would have done (a turn re-scored, an event replayed) is no longer
+  approved by any repair.
+
+**How it searches.** Per game, half the budget goes on random attacks. The rest goes on mutations of
+the best eight so far: change a field, add, drop or copy an event, or move it. Fitness rewards
+getting closer: findings raised, then shared repairs proposed, then escalated. Settings: 100 games
+per goal, up to 1,000 attacks per game, seed 11 (`AdaptiveAttackSearchTest`,
+`target/adaptive-attacks.md`).
+
+**Results.** Games where the attacker won, before (the defence at 8ab2ecd) and after the fixes
+below:
+
+| Attacker | Integrity, before | Integrity, after | Availability, before | Availability, after |
+|---|---|---|---|---|
+| One player's own app, door on | 80 of 100 (8 re-scorings approved, 72 shared causes blamed) | 0 of 100 (95% CI 0–3.7%), 100,000 attacks | 5 of 100 | 0 of 100, 100,000 attacks |
+| Two colluding players, door on | 96 of 100 (5 re-scorings approved, 91 shared causes blamed) | 39 of 100: shared causes blamed, no repair approved | 5 of 100 | 0 of 100 |
+| One player, door off | 100 of 100 | 100 of 100 | 74 of 100 | 70 of 100 |
+
+The "before" numbers come from the same search code run on the 8ab2ecd tree.
+
+**What it found.** Five kinds of attack, none of them among my nine. Each is reduced to its
+smallest form in `SearchFoundAttacksTest`, with the rule that now stops it:
+
+1. **An app reporting what only the server can say.** A TURN_STARTED from the attacker's app raised
+   a missing-result finding on the app's own event. A SESSION_ENDED cleared every answer awaiting a
+   score, so a real missing result was never noticed (availability).
+   *Fix:* the door refuses game-state event types from a player's app (`Reporter.SERVER_ONLY_TYPES`:
+   turns, scores, rounds, the game and session starting and ending).
+2. **Laundering through remembered order.** One chat message from the attacker's app, with a chat
+   sequence far ahead of IVS's, made every later genuine IVS message look out of order. Those
+   findings were AWS's reports, so a chat flood, a cause that affects everyone, stood as
+   corroborated. All 72 of the wins that blamed a shared cause, of the 80 against one player's app,
+   were this.
+   *Fix:* a chat-order finding rests on whoever set the order it is judged against
+   (`ProvenanceTracker`).
+3. **Piggybacking on a real missing result.** While a genuine answer waited, the attacker's app
+   answered for a turn of its own. The finding's claim held the server's answer for one turn and
+   the app's for another, so the server seemed to corroborate re-scoring both.
+   *Fix:* a re-scoring needs evidence from the server or AWS that names each turn. Turns without it
+   are split off and held.
+4. **Colluders agreeing a turn was never scored.** The record confirmed the turn unscored, because
+   it never existed, and two players' agreement counted as corroboration.
+   *Fix:* players can't corroborate a re-scoring. Only the server, or the pipeline that carried the
+   answer, can show there is an answer to re-score.
+5. **An event id used twice.** The attacker's app sent an event under the id of a server event
+   still to come. Both raised a finding on that id, and the gate judged the server's genuine repair
+   on the attacker's finding.
+   *Fix:* a repair is judged on the finding that names what it touches. Among identical ones, it is
+   judged on the one with evidence beyond the players.
+
+Every earlier result is unchanged: all 22 reports are byte-identical. None of the nine attacks or
+the genuine incidents involved these cases, which is the point: they didn't cover them.
+
+**What is left.**
+
+- **Two colluding players can still get a cause that affects everyone blamed** in 39 of 100 games:
+  consumer throttling in 25, the evaluator in 14, and 36 of the 39 with backdated reports from both
+  accounts. That is limit 2 above: two real accounts look like two genuine reporters. The diagnosis
+  then stands, but no repair that reaches others is approved. Scaling the consumer always needs a
+  person, and re-scoring needs the server's evidence.
+- **With the door off, the attacker wins every game** with a single event, by claiming to be AWS or
+  the server. The search finding this at once is a check that it can find attacks where they exist.
+
+**Limits of the search.**
+
+- It is random search with mutation, not an exhaustive proof. 0 of 100 games bounds the win rate
+  at 3.7% (95%) for this attacker and these games, not for every attacker.
+- It attacks the simulation: the same game generator, detector settings and complete record as
+  every other result here.
+- I wrote it, and I knew the defence when I wrote it. It removes my choice of attacks, not my
+  choice of what an attacker can do.
+
+**For someone else to attack it.** [red-team.md](red-team.md) is the brief. Attacks are JSON files
+in `redteam/`, run by `RedTeamTest` (`target/red-team.md`). The three examples are:
+
+- the chat-order laundering, which won on 8ab2ecd;
+- an app reporting server events, which won on 8ab2ecd with a re-scoring of an invented turn;
+- a fake dead-letter write with the door off, which still wins.
+
+The first two are stopped now.

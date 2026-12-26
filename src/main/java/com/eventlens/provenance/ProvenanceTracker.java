@@ -52,6 +52,9 @@ public final class ProvenanceTracker {
     /** Turns the server reported scoring, and the event id of that report. */
     private final Map<String, String> scoredByServer;
     private final Map<String, Evidence> lastReportOfEvent;
+    /** The chat message with the highest sequence so far: what a chat message is judged "behind" against. */
+    private Evidence latestChat;
+    private long latestChatSequence;
     private final Deque<FindingProvenance> provenance = new ArrayDeque<>();
 
     public ProvenanceTracker() {
@@ -92,7 +95,7 @@ public final class ProvenanceTracker {
      *               null if the app wasn't identified
      */
     public List<FindingProvenance> observe(GameEventRequest event, Reporter channel, String player, List<EventFinding> raised) {
-        Evidence trigger = new Evidence(event.eventId(), channel, channel == Reporter.APP ? player : event.participantId());
+        Evidence trigger = new Evidence(event.eventId(), channel, channel == Reporter.APP ? player : event.participantId(), event.turnId());
         List<FindingProvenance> explained = new ArrayList<>();
         for (EventFinding finding : raised) {
             // A gap or checkpoint whose deadline passed is declared when the next event arrives, but
@@ -249,6 +252,13 @@ public final class ProvenanceTracker {
     }
 
     private FindingProvenance explain(EventFinding finding, GameEventRequest event, Evidence trigger) {
+        if (finding.classification() == DropClassification.CHAT_ORDER_DRIFT && latestChat != null
+                && latestChat.reporter() == Reporter.APP && trigger.reporter() != Reporter.APP) {
+            // "Behind the latest chat sequence" compares this message with the one that set the latest
+            // sequence. If a player's app set it, the finding rests on that app's claim, not on the
+            // genuine message that happened to arrive after it.
+            return new FindingProvenance(finding, trigger, List.of(latestChat));
+        }
         if (finding.classification() != DropClassification.MISSING_BACKEND_RESPONSE) {
             return new FindingProvenance(finding, trigger, List.of(trigger));
         }
@@ -303,6 +313,13 @@ public final class ProvenanceTracker {
                 }
             }
             case GAME_ENDED, SESSION_ENDED -> waitingForScore.clear();
+            case CHAT_MESSAGE -> {
+                // Mirrors the detector, which keeps the highest chat sequence seen.
+                if (latestChat == null || event.sequence() >= latestChatSequence) {
+                    latestChat = evidence;
+                    latestChatSequence = event.sequence();
+                }
+            }
             default -> {
             }
         }

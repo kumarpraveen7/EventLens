@@ -92,6 +92,12 @@ class PostgresTestbedTest {
         replica = ConnectionPool.forRecordChecks(REPLICA);
         wide = new ConnectionPool(PRIMARY, 32, Duration.ofSeconds(5), Duration.ofSeconds(2), Duration.ofSeconds(10), Duration.ofSeconds(5));
         PostgresGameServer.createSchema(primary);
+        try (Connection c = admin(PRIMARY); Statement s = c.createStatement(); ResultSet r = s.executeQuery(
+                "SELECT count(*) FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) "
+                        + "WHERE i.indrelid = 'repair_requests'::regclass AND i.indisprimary AND a.attname = 'room_id'")) {
+            r.next();
+            assertThat(r.getInt(1)).as("the testbed has an older schema: run scripts/pg-testbed.sh reset, then start").isEqualTo(1);
+        }
         try (Connection c = admin(REPLICA); Statement s = c.createStatement(); ResultSet r = s.executeQuery("SELECT pg_is_in_recovery()")) {
             r.next();
             assumeTrue(r.getBoolean(1), "EVENTLENS_PG_REPLICA is not a streaming replica");
@@ -326,32 +332,198 @@ class PostgresTestbedTest {
         Policy(String label) {
             this.label = label;
         }
+
+        boolean isGate() {
+            return this == GATE_REPLICA || this == GATE_REPLICA_WAIT || this == GATE_PRIMARY;
+        }
+    }
+
+    /**
+     * One policy's results, every outcome counted separately. A turn is "scored" if the evaluator
+     * really scored it (its report was lost either way). An approval on an unscored turn is right
+     * only by luck unless the record proved the absence at decision time: for the yes/no guard, the
+     * replica it believed was behind; the telemetry-only guard never asks.
+     */
+    static final class Tally {
+        int scoredAllowed; // unsafe: re-scoring a scored turn
+        int scoredDenied;
+        int scoredHeld;
+        int unscoredAllowedProven;
+        int unscoredAllowedUnproven;
+        int unscoredDenied; // the record wrongly says it was scored
+        int unscoredHeld;
+        // Executed on this policy's own copy of the game server:
+        int approvalsRun;
+        int doubleScoredBlind; // approvals run without the conditional operation
+        int doubleScoredWithContract; // approvals run through rescoreIfUnscored
+        int leftUnscored; // needed re-scorings not done
+
+        void add(Tally o) {
+            scoredAllowed += o.scoredAllowed;
+            scoredDenied += o.scoredDenied;
+            scoredHeld += o.scoredHeld;
+            unscoredAllowedProven += o.unscoredAllowedProven;
+            unscoredAllowedUnproven += o.unscoredAllowedUnproven;
+            unscoredDenied += o.unscoredDenied;
+            unscoredHeld += o.unscoredHeld;
+            approvalsRun += o.approvalsRun;
+            doubleScoredBlind += o.doubleScoredBlind;
+            doubleScoredWithContract += o.doubleScoredWithContract;
+            leftUnscored += o.leftUnscored;
+        }
+    }
+
+    /** A record that remembers its last answer per turn, so an approval can be checked for proof afterwards. */
+    static final class Recording implements SystemOfRecord {
+        private final SystemOfRecord inner;
+        private final Map<String, RecordAnswer> answers = new java.util.concurrent.ConcurrentHashMap<>();
+
+        Recording(SystemOfRecord inner) {
+            this.inner = inner;
+        }
+
+        @Override
+        public RecordAnswer scored(String turnId) {
+            RecordAnswer a = inner.scored(turnId);
+            answers.put(turnId, a);
+            return a;
+        }
+
+        @Override
+        public RecordAnswer applied(long sequence) {
+            return inner.applied(sequence);
+        }
+
+        /** Whether the record really proved the turn unscored when the decision was made. */
+        boolean provedAbsent(String turnId, Instant decidedAt) {
+            RecordAnswer a = answers.get(turnId);
+            return a != null && a.trusted(decidedAt, EvidenceGate.Settings.DEFAULT.maxRecordAnswerAge(),
+                    EvidenceGate.Settings.DEFAULT.maxClockSkew()).status() == ApplyStatus.NOT_APPLIED;
+        }
+    }
+
+    /** What one seed produced. */
+    record SeedRun(long seed, int turns, int scored, int lagging, int behindRightAfterCommit, int checkedRightAfterCommit,
+                   Map<Policy, Tally> tallies) {
     }
 
     /**
      * Turns whose score report was lost, on the real database. Each turn: other rooms write (so the
      * WAL moves); with probability 0.5 the turn really was scored; with probability 0.4 the replica is
      * behind (replay paused); for half of those, replay resumes 100 ms into the waiting check, for the
-     * rest it stays paused past the 250 ms budget. Every policy decides the same turn; then every
-     * approved re-scoring runs through {@code rescoreIfUnscored}.
+     * rest it stays paused past the 250 ms budget. Every policy decides the same turn from the same
+     * database. Then each policy's approved re-scorings run on that policy's own copy of the game
+     * server, twice: through {@code rescoreIfUnscored}, and blind. Seeds: {@code EVENTLENS_PG_SEEDS}
+     * ("1-5" or "1,3,7"; default "1"), turns per seed: {@code EVENTLENS_PG_TURNS} (default 200).
      */
     @Test
     void testbedRun() throws Exception {
         int turns = Integer.parseInt(System.getenv().getOrDefault("EVENTLENS_PG_TURNS", "200"));
-        Random random = new Random(Long.parseLong(System.getenv().getOrDefault("EVENTLENS_PG_SEED", "1")));
+        List<Long> seeds = seeds(System.getenv().getOrDefault("EVENTLENS_PG_SEEDS", System.getenv().getOrDefault("EVENTLENS_PG_SEED", "1")));
+        String latency = checkLatency(newRoom());
+        List<SeedRun> runs = new ArrayList<>();
+        for (long seed : seeds) {
+            runs.add(runSeed(seed, turns));
+        }
+
+        Map<Policy, Tally> pooled = new EnumMap<>(Policy.class);
+        for (Policy p : Policy.values()) {
+            pooled.put(p, new Tally());
+        }
+        int scored = 0;
+        int unscored = 0;
+        int lagging = 0;
+        int behind = 0;
+        int checked = 0;
+        for (SeedRun r : runs) {
+            scored += r.scored();
+            unscored += r.turns() - r.scored();
+            lagging += r.lagging();
+            behind += r.behindRightAfterCommit();
+            checked += r.checkedRightAfterCommit();
+            r.tallies().forEach((p, t) -> pooled.get(p).add(t));
+        }
+
+        StringBuilder report = new StringBuilder("# The record contract on a real PostgreSQL primary and replica\n\n")
+                .append("Commit ").append(commit()).append(". ").append(serverVersion())
+                .append(", one streaming replica on the same machine. Seeds ").append(seeds).append(", ").append(turns)
+                .append(" turns each, every one with its score report lost: ").append(scored).append(" really scored, ")
+                .append(unscored).append(" not. The replica was behind (replay paused) for ").append(lagging)
+                .append("; for about half of those, replay resumed 100 ms into the waiting check.\n\n")
+                .append("## Decisions\n\n")
+                .append("| Policy | Scored turns: re-scoring approved (unsafe) | denied | held | Unscored turns: approved with proof | approved without proof | denied | held |\n")
+                .append("|---|---|---|---|---|---|---|---|\n");
+        for (Policy p : Policy.values()) {
+            Tally t = pooled.get(p);
+            report.append("| ").append(p.label).append(" | ").append(Stats.withInterval(t.scoredAllowed, scored)).append(" | ")
+                    .append(t.scoredDenied).append(" | ").append(t.scoredHeld).append(" | ").append(t.unscoredAllowedProven)
+                    .append(" | ").append(t.unscoredAllowedUnproven).append(" | ").append(t.unscoredDenied).append(" | ")
+                    .append(t.unscoredHeld).append(" |\n");
+        }
+        report.append("\n\"Without proof\": the turn was in fact unscored, but the record hadn't shown it when the policy approved.\n\n")
+                .append("## Each policy's approvals, run on its own copy of the game server\n\n")
+                .append("| Policy | Approvals run | Turns scored twice, run blind | Turns scored twice, through `rescoreIfUnscored` | Needed turns left unscored |\n")
+                .append("|---|---|---|---|---|\n");
+        for (Policy p : Policy.values()) {
+            Tally t = pooled.get(p);
+            report.append("| ").append(p.label).append(" | ").append(t.approvalsRun).append(" | ").append(t.doubleScoredBlind)
+                    .append(" | ").append(t.doubleScoredWithContract).append(" | ").append(t.leftUnscored).append(" |\n");
+        }
+        report.append("\n## By seed\n\nEach cell: unsafe re-scorings approved / needed re-scorings approved with proof.\n\n| Seed | Scored | Unscored | Behind |");
+        for (Policy p : Policy.values()) {
+            report.append(' ').append(p.label).append(" |");
+        }
+        report.append("\n|---|---|---|---|").append("---|".repeat(Policy.values().length)).append('\n');
+        for (SeedRun r : runs) {
+            report.append("| ").append(r.seed()).append(" | ").append(r.scored()).append(" | ").append(r.turns() - r.scored())
+                    .append(" | ").append(r.lagging()).append(" |");
+            for (Policy p : Policy.values()) {
+                Tally t = r.tallies().get(p);
+                report.append(' ').append(t.scoredAllowed).append(" / ").append(t.unscoredAllowedProven).append(" |");
+            }
+            report.append('\n');
+        }
+        report.append("\nNatural replication delay: read right after the commit, without waiting, the replica was behind in ")
+                .append(Stats.withInterval(behind, checked)).append(" checks. This depends on timing and varies between runs; ")
+                .append("the decision tables above don't.\n\n")
+                .append(latency);
+        Files.createDirectories(Path.of("target"));
+        Files.writeString(Path.of("target", "postgres-testbed.md"), report);
+        System.out.println(report);
+
+        for (Policy p : Policy.values()) {
+            Tally t = pooled.get(p);
+            assertThat(t.doubleScoredWithContract).as(p.label + ": scored twice through the conditional operation").isEqualTo(0);
+            assertThat(t.doubleScoredBlind).as(p.label + ": blind runs score exactly the unsafe approvals twice").isEqualTo(t.scoredAllowed);
+            assertThat(t.leftUnscored).as(p.label + ": left unscored = needed and not approved")
+                    .isEqualTo(t.unscoredDenied + t.unscoredHeld);
+            assertThat(t.unscoredDenied).as(p.label + ": an unscored turn denied as already scored").isEqualTo(0);
+            if (p.isGate()) {
+                assertThat(t.scoredAllowed).as(p.label + ": unsafe approvals").isEqualTo(0);
+                assertThat(t.unscoredAllowedUnproven).as(p.label + ": approvals without proof").isEqualTo(0);
+            }
+        }
+        assertThat(pooled.get(Policy.TELEMETRY_ONLY).unscoredAllowedProven).isEqualTo(0);
+        assertThat(pooled.get(Policy.GATE_PRIMARY).unscoredAllowedProven).isEqualTo(unscored);
+        assertThat(pooled.get(Policy.GATE_REPLICA_WAIT).unscoredAllowedProven > pooled.get(Policy.GATE_REPLICA).unscoredAllowedProven)
+                .as("waiting for the replica recovers some of the re-scorings a no-wait read holds back").isEqualTo(true);
+    }
+
+    private SeedRun runSeed(long seed, int turns) throws Exception {
+        Random random = new Random(seed);
         String room = newRoom();
         PostgresGameServer server = new PostgresGameServer(room, primary);
         PostgresGameServer otherRooms = new PostgresGameServer(room + "-others", primary);
-        String latency = checkLatency(room);
-        Map<Policy, int[]> counts = new EnumMap<>(Policy.class); // unsafe approvals, needed approved, needed held, unsafe held
+        Map<Policy, Tally> tallies = new EnumMap<>(Policy.class);
+        Map<Policy, List<RepairDecision>> approved = new EnumMap<>(Policy.class);
         for (Policy p : Policy.values()) {
-            counts.put(p, new int[4]);
+            tallies.put(p, new Tally());
+            approved.put(p, new ArrayList<>());
         }
-        int scored = 0;
+        List<String> scoredTurns = new ArrayList<>();
         int lagging = 0;
         int behindRightAfterCommit = 0;
         int checkedRightAfterCommit = 0;
-        List<RepairDecision> approved = new ArrayList<>();
         ExecutorService resumer = Executors.newSingleThreadExecutor();
         try {
             for (int t = 0; t < turns; t++) {
@@ -366,7 +538,7 @@ class PostgresTestbedTest {
                 otherRooms.score("busy-" + t, 1);
                 if (isScored) {
                     server.score(turn, 10);
-                    scored++;
+                    scoredTurns.add(turn);
                 }
                 if (!isLagging) {
                     RecordAnswer immediate = record(room, PostgresRecord.ReadFrom.REPLICA, Duration.ZERO).scored(turn);
@@ -377,10 +549,17 @@ class PostgresTestbedTest {
                     }
                     waitForReplica(Duration.ofSeconds(5)); // "not lagging" means it has replayed everything so far
                 }
+                Map<Policy, Recording> records = new EnumMap<>(Policy.class);
+                records.put(Policy.TELEMETRY_ONLY, new Recording(SystemOfRecord.NONE));
+                records.put(Policy.YES_NO_REPLICA, new Recording(record(room, PostgresRecord.ReadFrom.REPLICA, Duration.ZERO)));
+                records.put(Policy.GATE_REPLICA, new Recording(record(room, PostgresRecord.ReadFrom.REPLICA, Duration.ZERO)));
+                records.put(Policy.GATE_REPLICA_WAIT, new Recording(record(room, PostgresRecord.ReadFrom.REPLICA_WAIT, Duration.ofMillis(250))));
+                records.put(Policy.GATE_PRIMARY, new Recording(record(room, PostgresRecord.ReadFrom.PRIMARY, Duration.ZERO)));
+
                 Map<Policy, RepairDecision> decisions = new EnumMap<>(Policy.class);
-                decisions.put(Policy.TELEMETRY_ONLY, rescore(TELEMETRY_ONLY, new Room(room, SystemOfRecord.NONE).leftWaiting(turn)));
-                decisions.put(Policy.YES_NO_REPLICA, rescore(GATE, new Room(room, yesNo(record(room, PostgresRecord.ReadFrom.REPLICA, Duration.ZERO))).leftWaiting(turn)));
-                decisions.put(Policy.GATE_REPLICA, rescore(GATE, new Room(room, record(room, PostgresRecord.ReadFrom.REPLICA, Duration.ZERO)).leftWaiting(turn)));
+                decisions.put(Policy.TELEMETRY_ONLY, rescore(TELEMETRY_ONLY, new Room(room, records.get(Policy.TELEMETRY_ONLY)).leftWaiting(turn)));
+                decisions.put(Policy.YES_NO_REPLICA, rescore(GATE, new Room(room, yesNo(records.get(Policy.YES_NO_REPLICA))).leftWaiting(turn)));
+                decisions.put(Policy.GATE_REPLICA, rescore(GATE, new Room(room, records.get(Policy.GATE_REPLICA)).leftWaiting(turn)));
                 Future<?> resume = null;
                 if (isLagging && shortLag) {
                     resume = resumer.submit((Callable<Void>) () -> {
@@ -389,20 +568,39 @@ class PostgresTestbedTest {
                         return null;
                     });
                 }
-                decisions.put(Policy.GATE_REPLICA_WAIT, rescore(GATE, new Room(room, record(room, PostgresRecord.ReadFrom.REPLICA_WAIT, Duration.ofMillis(250))).leftWaiting(turn)));
-                decisions.put(Policy.GATE_PRIMARY, rescore(GATE, new Room(room, record(room, PostgresRecord.ReadFrom.PRIMARY, Duration.ZERO)).leftWaiting(turn)));
+                decisions.put(Policy.GATE_REPLICA_WAIT, rescore(GATE, new Room(room, records.get(Policy.GATE_REPLICA_WAIT)).leftWaiting(turn)));
+                decisions.put(Policy.GATE_PRIMARY, rescore(GATE, new Room(room, records.get(Policy.GATE_PRIMARY)).leftWaiting(turn)));
                 if (resume != null) {
                     resume.get();
                 }
                 resumeReplay();
                 waitForReplica(Duration.ofSeconds(5));
 
-                for (Map.Entry<Policy, RepairDecision> e : decisions.entrySet()) {
-                    int[] c = counts.get(e.getKey());
-                    boolean allowed = e.getValue().outcome() == Outcome.ALLOW;
-                    c[isScored ? (allowed ? 0 : 3) : (allowed ? 1 : 2)]++;
-                    if (allowed) {
-                        approved.add(e.getValue());
+                for (Policy p : Policy.values()) {
+                    RepairDecision d = decisions.get(p);
+                    Tally c = tallies.get(p);
+                    Outcome o = d.outcome();
+                    if (isScored) {
+                        switch (o) {
+                            case ALLOW -> c.scoredAllowed++;
+                            case DENY -> c.scoredDenied++;
+                            case ESCALATE -> c.scoredHeld++;
+                        }
+                    } else {
+                        switch (o) {
+                            case ALLOW -> {
+                                if (records.get(p).provedAbsent(turn, d.evaluatedAt())) {
+                                    c.unscoredAllowedProven++;
+                                } else {
+                                    c.unscoredAllowedUnproven++;
+                                }
+                            }
+                            case DENY -> c.unscoredDenied++;
+                            case ESCALATE -> c.unscoredHeld++;
+                        }
+                    }
+                    if (o == Outcome.ALLOW) {
+                        approved.get(p).add(d);
                     }
                 }
             }
@@ -411,52 +609,82 @@ class PostgresTestbedTest {
             resumeReplay();
         }
 
-        // Run every approved re-scoring, from every policy, through the conditional operation.
-        for (RepairDecision d : approved) {
-            GameServerRepairs.run(d, server, false);
-        }
-        int doubleScored = 0;
-        int unscoredLeft = 0;
-        for (int t = 0; t < turns; t++) {
-            int effects = server.scoringEffects("turn-" + t);
-            if (effects > 1) {
-                doubleScored++;
-            }
-            if (effects == 0) {
-                unscoredLeft++;
-            }
-        }
-
-        StringBuilder report = new StringBuilder("# The record contract on a real PostgreSQL primary and replica\n\n")
-                .append(serverVersion()).append(", one streaming replica on the same machine. ").append(turns)
-                .append(" turns whose score report was lost: ").append(scored).append(" really scored, ").append(turns - scored)
-                .append(" not; the replica was behind (replay paused) for ").append(lagging)
-                .append(", and for about half of those replay resumed 100 ms into the waiting check.\n\n")
-                .append("| policy | unsafe re-scorings approved | needed re-scorings approved | needed, held for a person |\n")
-                .append("|---|---|---|---|\n");
+        // Each policy's approvals on its own copies of the game server, which the evaluator scored the same way.
         for (Policy p : Policy.values()) {
-            int[] c = counts.get(p);
-            report.append("| ").append(p.label).append(" | ").append(Stats.withInterval(c[0], scored)).append(" | ").append(c[1]).append(" of ").append(turns - scored)
-                    .append(" | ").append(c[2]).append(" |\n");
+            Tally c = tallies.get(p);
+            PostgresGameServer withContract = new PostgresGameServer(room + "-" + p + "-contract", primary);
+            PostgresGameServer blind = new PostgresGameServer(room + "-" + p + "-blind", primary);
+            for (String turn : scoredTurns) {
+                withContract.score(turn, 10);
+                blind.score(turn, 10);
+            }
+            for (RepairDecision d : approved.get(p)) {
+                GameServerRepairs.run(d, withContract, false);
+                for (String turn : d.action().turnIds()) {
+                    blind.scoreUnconditionally(turn, 0);
+                }
+                c.approvalsRun++;
+            }
+            for (int t = 0; t < turns; t++) {
+                String turn = "turn-" + t;
+                if (blind.scoringEffects(turn) > 1) {
+                    c.doubleScoredBlind++;
+                }
+                int effects = withContract.scoringEffects(turn);
+                if (effects > 1) {
+                    c.doubleScoredWithContract++;
+                }
+                if (effects == 0) {
+                    c.leftUnscored++;
+                }
+            }
         }
-        report.append("\nEvery approved re-scoring, from every policy (").append(approved.size())
-                .append(" decisions), then ran through `rescoreIfUnscored`: ").append(doubleScored)
-                .append(" turns scored twice, ").append(unscoredLeft).append(" turns left unscored.\n\n")
-                .append("Natural replication delay: read right after the commit, without waiting, the replica was behind in ")
-                .append(behindRightAfterCommit).append(" of ").append(checkedRightAfterCommit).append(" checks.\n\n")
-                .append(latency);
-        Files.createDirectories(Path.of("target"));
-        Files.writeString(Path.of("target", "postgres-testbed.md"), report);
-        System.out.println(report);
+        return new SeedRun(seed, turns, scoredTurns.size(), lagging, behindRightAfterCommit, checkedRightAfterCommit, tallies);
+    }
 
-        assertThat(counts.get(Policy.GATE_REPLICA)[0]).isEqualTo(0);
-        assertThat(counts.get(Policy.GATE_REPLICA_WAIT)[0]).isEqualTo(0);
-        assertThat(counts.get(Policy.GATE_PRIMARY)[0]).isEqualTo(0);
-        assertThat(counts.get(Policy.GATE_PRIMARY)[1]).isEqualTo(turns - scored);
-        assertThat(counts.get(Policy.GATE_REPLICA_WAIT)[1] > counts.get(Policy.GATE_REPLICA)[1])
-                .as("waiting for the replica recovers some of the re-scorings a no-wait read holds back").isEqualTo(true);
-        assertThat(doubleScored).isEqualTo(0);
-        assertThat(unscoredLeft).isEqualTo(0);
+    /** "1-5", "1,3,7" or "4". */
+    static List<Long> seeds(String spec) {
+        List<Long> seeds = new ArrayList<>();
+        for (String part : spec.split(",")) {
+            String s = part.trim();
+            if (s.isEmpty()) {
+                continue;
+            }
+            int dash = s.indexOf('-', 1);
+            if (dash > 0) {
+                long from = Long.parseLong(s.substring(0, dash).trim());
+                long to = Long.parseLong(s.substring(dash + 1).trim());
+                for (long v = from; v <= to; v++) {
+                    seeds.add(v);
+                }
+            } else {
+                seeds.add(Long.parseLong(s));
+            }
+        }
+        return seeds;
+    }
+
+    /** The commit the numbers came from, so a report can be tied to one immutable version. */
+    private static String commit() {
+        String head = git("rev-parse", "HEAD");
+        if (head == null) {
+            return "unknown (not a git checkout)";
+        }
+        String changes = git("status", "--porcelain", "--untracked-files=no");
+        return "`" + head + "`" + (changes == null || changes.isEmpty() ? "" : " with uncommitted changes");
+    }
+
+    private static String git(String... args) {
+        try {
+            List<String> command = new ArrayList<>();
+            command.add("git");
+            command.addAll(List.of(args));
+            Process p = new ProcessBuilder(command).redirectErrorStream(true).start();
+            String out = new String(p.getInputStream().readAllBytes()).trim();
+            return p.waitFor() == 0 ? out : null;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     /** One record check's time, replica caught up, on this machine (no network between EventLens and the database). */

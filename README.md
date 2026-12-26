@@ -93,8 +93,24 @@ whose score report was lost (514 really scored):
 - a guard taking the replica's plain yes/no approved 212;
 - the gate approved none, reading from the primary or the replica.
 
-Every approved re-scoring then ran through the PostgreSQL `rescoreIfUnscored`, and no turn was
-scored twice. The record's watermarks are PostgreSQL's own WAL positions.
+Run blind, every unsafe approval scored a turn twice. Run through the PostgreSQL
+`rescoreIfUnscored`, none did. The record's watermarks are PostgreSQL's own WAL positions.
+`scripts/reproduce-pg-testbed.sh` reproduces this from nothing, and a GitHub workflow reruns every
+result on a fresh machine at each push.
+
+**A search-based attacker.** My nine hand-built attacks were my own ideas. So a search-based
+attacker that knows the defence tries everything a cheater can send: 100,000 attacks of 1–6 forged
+events per setting, with the gate's decisions as feedback.
+
+- Against the defence as it was, one player's own app won 80 of 100 healthy games.
+- It found five kinds of attack that none of mine had tried. All five are now fixed and kept as
+  tests.
+- After the fixes, it wins none of the 100 healthy games and none of the 100 genuine incidents.
+- Two colluding players can still get a shared cause blamed, but no repair reaching others is
+  approved.
+
+See [docs/forgery.md §11](docs/forgery.md), and [docs/red-team.md](docs/red-team.md) for someone
+else to attack it.
 
 See [docs/evidence-gate.md](docs/evidence-gate.md) (§6.7 for the testbed).
 

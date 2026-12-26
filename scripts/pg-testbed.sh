@@ -17,7 +17,8 @@
 #   EVENTLENS_PG_REPLICA='jdbc:postgresql://127.0.0.1:55433/postgres?user=eventlens' \
 #   mvn test -Dtest=PostgresTestbedTest            # writes target/postgres-testbed.md
 #
-# EVENTLENS_PG_SEED (default 1) and EVENTLENS_PG_TURNS (default 200) set the comparison's run.
+# EVENTLENS_PG_SEEDS ("1-5" or "1,3,7"; default 1) and EVENTLENS_PG_TURNS (default 200) set the
+# comparison's run. scripts/reproduce-pg-testbed.sh does all of this from a fresh cluster.
 set -euo pipefail
 DIR="${PG_TESTBED_DIR:-/tmp/eventlens-pg-testbed}"
 PRIMARY_PORT="${PG_PRIMARY_PORT:-55432}"

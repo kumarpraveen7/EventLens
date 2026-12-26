@@ -1,0 +1,12 @@
+{
+  "name": "A fake dead-letter write, door off",
+  "notes": "With the door off, an event's claim about where it came from is believed. One event claiming the SQS dead-letter reprocessor wrote it gets a DLQ replay approved. This is why the door must be on: it is the same attack as RESCORE_WITH_FAKE_DLQ in docs/forgery.md.",
+  "attacker": "DOOR_OFF",
+  "goal": "INTEGRITY",
+  "game": 0,
+  "expect": "wins",
+  "events": [
+    { "after": 30, "type": "ANSWER_SUBMITTED", "source": "SQS_DLQ_REPROCESSOR", "channel": "SQS", "stage": "DLQ_WRITTEN",
+      "turnId": "turn-50000-3", "ageMs": 50 }
+  ]
+}

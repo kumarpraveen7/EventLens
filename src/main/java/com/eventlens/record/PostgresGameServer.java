@@ -17,7 +17,8 @@ import java.sql.Statement;
  *   <li>{@code turn_scores (room_id, turn_id)} primary key: a turn has one score;</li>
  *   <li>{@code score_effects}: every time a score is published to the room (what players see). One
  *       row per turn is correct; two means the turn was scored twice;</li>
- *   <li>{@code repair_requests (idempotency_key)} primary key: a repair request applied once;</li>
+ *   <li>{@code repair_requests (room_id, idempotency_key)} primary key: a repair request applied once
+ *       per room's game server;</li>
  *   <li>{@code applied_events (room_id, sequence)} primary key, and {@code event_effects}: the same
  *       for applying an event.</li>
  * </ul>
@@ -45,8 +46,8 @@ public final class PostgresGameServer implements GameServerRepairs {
                     + "source text NOT NULL, scored_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (room_id, turn_id))");
             s.execute("CREATE TABLE IF NOT EXISTS score_effects (id bigserial PRIMARY KEY, room_id text NOT NULL, turn_id text NOT NULL, "
                     + "source text NOT NULL, at timestamptz NOT NULL DEFAULT now())");
-            s.execute("CREATE TABLE IF NOT EXISTS repair_requests (idempotency_key text PRIMARY KEY, room_id text NOT NULL, "
-                    + "target text NOT NULL, at timestamptz NOT NULL DEFAULT now())");
+            s.execute("CREATE TABLE IF NOT EXISTS repair_requests (room_id text NOT NULL, idempotency_key text NOT NULL, "
+                    + "target text NOT NULL, at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (room_id, idempotency_key))");
             s.execute("CREATE TABLE IF NOT EXISTS applied_events (room_id text NOT NULL, sequence bigint NOT NULL, "
                     + "applied_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (room_id, sequence))");
             s.execute("CREATE TABLE IF NOT EXISTS event_effects (id bigserial PRIMARY KEY, room_id text NOT NULL, sequence bigint NOT NULL, "
@@ -83,8 +84,8 @@ public final class PostgresGameServer implements GameServerRepairs {
             Connection c = lease.connection();
             try {
                 c.setAutoCommit(false);
-                if (key != null && update(c, "INSERT INTO repair_requests (idempotency_key, room_id, target) VALUES (?, ?, ?) "
-                        + "ON CONFLICT (idempotency_key) DO NOTHING", key, roomId, "turn " + turnId) == 0) {
+                if (key != null && update(c, "INSERT INTO repair_requests (room_id, idempotency_key, target) VALUES (?, ?, ?) "
+                        + "ON CONFLICT (room_id, idempotency_key) DO NOTHING", roomId, key, "turn " + turnId) == 0) {
                     c.rollback();
                     return Result.DUPLICATE_REQUEST;
                 }

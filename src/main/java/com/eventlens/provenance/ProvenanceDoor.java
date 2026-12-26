@@ -102,6 +102,10 @@ public class ProvenanceDoor {
             return "Event %s claims to come from %s (source %s, stage %s) but was sent with %s credentials."
                     .formatted(event.eventId(), describe(Reporter.impliedBy(event)), event.source(), event.stage(), describe(channel));
         }
+        if (channel == Reporter.APP && Reporter.SERVER_ONLY_TYPES.contains(event.type())) {
+            return "Event %s is a %s, which only the game server can report, but was sent by a player's app."
+                    .formatted(event.eventId(), event.type());
+        }
         if (channel == Reporter.APP && player != null && event.participantId() != null && !event.participantId().equals(player)) {
             return "Event %s claims to be from player %s but was sent by player %s."
                     .formatted(event.eventId(), event.participantId(), player);
