@@ -1,6 +1,8 @@
 # EventLens
 
-EventLens is a Spring Boot service for finding dropped events in event-driven games.
+EventLens is a Spring Boot service for finding dropped events in event-driven games, and for
+deciding, from evidence whose source it checks, whether each repair it proposes may run
+automatically.
 The first use case is inspired by a real-time Antakshari flow built around Amazon IVS Stage,
 IVS chat/custom events, EventBridge, SQS, Lambda, and a backend moderator that is the source
 of truth for Android and iOS clients.
@@ -29,6 +31,43 @@ In a real-time game, one dropped event can create visible bugs:
 EventLens turns those symptoms into concrete classifications and remediation ideas.
 
 See [docs/antakshari-event-model.md](docs/antakshari-event-model.md) for the full event model and scenario mapping.
+
+## Evidence-gated remediation
+
+This is the research contribution. For every repair EventLens proposes, the evidence gate decides:
+
+- **ALLOW**: approved to run automatically. It needs positive grounds: either the repair reaches
+  only the reporting player's own app, or all of these hold:
+  - the evidence is complete;
+  - it is corroborated by something a player's app can't write (the game server, AWS, or two
+    authenticated players);
+  - for a re-scoring, the game server's record confirms the turn is still unscored.
+- **DENY**: the effect already happened. The server reported the score, or its record holds it.
+- **ESCALATE**: anything else. A person decides, and the decision says why.
+
+**Why the record is needed.** Lost telemetry looks exactly like a lost message, so "no score report
+arrived" doesn't mean "not scored". Only the game server's own database can say. Its answer is
+APPLIED, NOT_APPLIED or UNKNOWN, and "not applied" counts only if the answer shows it covers the
+primary's history. Absence on a lagging replica is UNKNOWN.
+
+**Why the app escalates every re-scoring today.** No system of record is connected yet, so it can't
+confirm a turn is unscored. An UNKNOWN answer never approves a repair that reaches other players.
+Connecting one (`SystemOfRecord`) lets re-scorings run automatically.
+
+**What ALLOW does and doesn't promise.** It authorises on what was observed at decision time. Each
+decision carries preconditions and an idempotency key. A re-scoring must run through the game
+server's atomic `rescoreIfUnscored(turn, key)`, so a turn scored in the meantime isn't scored
+again.
+
+`GET /api/streams/{id}/repair-decisions` returns each decision with its reason codes and evidence.
+On 300 genuine incidents, with up to 10% of telemetry lost:
+
+- the telemetry-only guard approved up to 524 unsafe re-scorings;
+- the gate approved none;
+- with a record, the gate automated every needed re-scoring;
+- without one, it held them for a person.
+
+See [docs/evidence-gate.md](docs/evidence-gate.md).
 
 ## See it working
 
@@ -311,23 +350,8 @@ telemetry, just incomplete. Asking the game server's own record before repairing
 at every loss rate up to 10%, without losing a needed repair. Removing the findings it refutes also
 lets the rules act correctly on 236 of 300 incidents at 10% loss, instead of 42.
 
-**Evidence-gated remediation** (26 Dec) turns the guard into one decision per repair: ALLOW, DENY
-or ESCALATE, each with reason codes and the evidence it rests on (`/repair-decisions`). ALLOW needs
-positive grounds, never just "not denied". The game server's record now answers APPLIED,
-NOT_APPLIED or UNKNOWN, and "not applied" counts only if the answer shows it covers the primary's
-history: absence on a lagging replica is UNKNOWN. A re-scoring runs automatically only when a
-current record confirms the turn is unscored. On the 300 genuine incidents, with telemetry lost at
-up to 10%:
-- The telemetry-only guard approved up to 524 unsafe re-scorings.
-- The gate approved none.
-- With a record, it automated all 1,033–1,164 needed re-scorings.
-- With no record, it sends every one of them to a person.
-
-ALLOW authorises on what was observed at decision time. Between the check and the run, another
-worker can still score the turn. So each decision carries preconditions and a stable idempotency
-key, and a re-scoring must run through the game server's atomic `rescoreIfUnscored`. With it, 32
-executors racing on one turn score it exactly once; without it, the race scores it twice. Every
-earlier number reproduces exactly. See [docs/evidence-gate.md](docs/evidence-gate.md).
+Turning this into a decision on each repair is the evidence gate
+([above](#evidence-gated-remediation)).
 
 The guard runs in the live API (`/recovery-plan`, `/repair-decisions`, `/diagnosis`). The live app
 has no system of record yet, so it escalates every re-scoring (`NO_SYSTEM_OF_RECORD`). The door is opt-in, with one key
