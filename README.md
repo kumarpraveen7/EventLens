@@ -55,16 +55,18 @@ research documents. These are headline results, not claims of production perform
   524 unsafe re-scorings; the evidence gate approved none. Without an authoritative record, needed
   re-scorings were held for a person; with the simulated record, they were automated.
 - **Ten-seed comparison:** against an AIOpsShield-inspired masking baseline, the gate reduced
-  attacker-approved repairs (78% to 22.2%) and increased correct-cause decisions (69% to 80.9%).
+  attacker-approved repairs (77.8% to 22.2%) and increased correct-cause decisions (69.3% to 80.9%).
+  The remaining 22.2% are lies about the attacker's own phone, whose repair reaches only that phone.
   The backgrounded-app diagnosis rate was equal (63.4%). This is an inspired baseline, not a
   reproduction of AIOpsShield.
 - **PostgreSQL 16 testbed:** across five seeds and 1,000 turns, a telemetry-only guard approved all
   514 re-scorings of turns already scored; a plain yes/no replica guard approved 212. The
   watermark-aware gate approved none. The testbed also checks concurrent execution and duplicate
   delivery.
-- **Search-based attacker:** 100,000 attempts per setting found five attack patterns absent from
-  the initial hand-built suite. Those patterns were fixed and retained as tests. After the fixes,
-  the attacker won none of 100 healthy games and none of 100 genuine incidents. Two colluding
+- **Search-based attacker:** up to 100,000 attempts per setting found five attack patterns absent
+  from the initial hand-built suite. Those patterns were fixed and retained as tests. After the
+  fixes, and with the provenance door on, an attacker using one player's own app won none of 100
+  healthy games (95% CI 0–3.7%) and none of 100 genuine incidents. Two colluding
   players can still influence a shared-cause diagnosis, but no repair affecting other players is
   authorised.
 
@@ -74,8 +76,8 @@ equal in this comparison. Full results are in [docs/forgery.md](docs/forgery.md)
 
 ## Run it
 
-Requirements: Java 21. Python 3 is needed for the demo. Docker and PostgreSQL 16 are needed for the
-standalone database testbed.
+Requirements: Java 21 and Maven. Python 3 is needed for the demo. The standalone database testbed
+needs PostgreSQL 16's server tools (`initdb`, `pg_ctl`, `pg_basebackup`) on the `PATH`.
 
 ```bash
 mvn test
@@ -101,7 +103,11 @@ PostgreSQL 16 runner and attaches commit-specific reports.
   seeds vary incidents and loss, but do not make the simulator independent.
 - The PostgreSQL testbed uses one local primary and one streaming replica, with lag injected by
   pausing replay. It is not a production workload or the original game backend.
-- The PostgreSQL classes are test-scoped and are not configured in the running application.
+- `PostgresRecord` and `PostgresGameServer` are not configured in the running application, and the
+  PostgreSQL driver is a test dependency only.
+- The search-based attacker result assumes the provenance door is on, so that each event is tied to
+  the channel and player that sent it. The door is opt-in. With it off, the attacker won all 100
+  healthy games ([forgery.md §11](docs/forgery.md)).
 - Queue redrive and replay safety still depend on the receiving consumer enforcing idempotency.
 
 ## Documentation

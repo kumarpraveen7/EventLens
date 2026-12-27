@@ -5,9 +5,10 @@ sources and game-specific invariants are in [antakshari-event-model.md](antaksha
 
 ## Requirements
 
-- Java 21
+- Java 21 and Maven
 - Python 3 for the demo
-- PostgreSQL 16 and Docker for the separate primary/replica testbed
+- PostgreSQL 16's server tools (`initdb`, `pg_ctl`, `pg_basebackup`) on the `PATH` for the separate
+  primary/replica testbed; `scripts/reproduce-pg-testbed.sh` has the install commands
 
 ## Run the application and demo
 
