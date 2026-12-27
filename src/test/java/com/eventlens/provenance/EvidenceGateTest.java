@@ -219,7 +219,7 @@ public class EvidenceGateTest {
         assertThat(d.has(Code.RECORD_STALE)).isEqualTo(true);
     }
 
-    /** Review 27 Dec, finding C: a negative age passed the age check. */
+    /** Review 26 Dec, finding C: a negative age passed the age check. */
     @Test
     void anAnswerDatedInTheFutureIsNotProof() {
         Duration age = Duration.ofSeconds(5), skew = Duration.ofSeconds(1);
@@ -296,7 +296,7 @@ public class EvidenceGateTest {
                 .isEqualTo(true);
     }
 
-    /** Review 27 Dec, finding B: a timed-out check must be cancelled, not left running. */
+    /** Review 26 Dec, finding B: a timed-out check must be cancelled, not left running. */
     @Test
     void aTimedOutCheckIsCancelled() throws InterruptedException {
         java.util.concurrent.CountDownLatch cancelled = new java.util.concurrent.CountDownLatch(1);
@@ -322,7 +322,7 @@ public class EvidenceGateTest {
     }
 
     /**
-     * Review 27 Dec, finding B: a record that hangs must not tie up an unbounded number of checks.
+     * Review 26 Dec, finding B: a record that hangs must not tie up an unbounded number of checks.
      * A call that ignores interruption keeps its slot until it really returns.
      */
     @Test
@@ -534,7 +534,7 @@ public class EvidenceGateTest {
         assertThat(decisions.get(1).has(Code.RECORD_STALE)).isEqualTo(true);
     }
 
-    // ------------------------------------------------------------------ time of check vs time of use (review 27 Dec, finding A)
+    // ------------------------------------------------------------------ time of check vs time of use (review 26 Dec, finding A)
 
     /** The race the review describes, shown happening: ALLOW, then another worker scores, then a blind executor scores again. */
     @Test

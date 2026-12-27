@@ -295,7 +295,7 @@ real colluding accounts get through.
    checks every diagnosis and repair, but a spoofed AWS report is believed (the `spoofed` demo
    scenario shows this).
 4. **I wrote the attacks and the defence.** The adaptive attack is one honest attempt to break my
-   own defence. Since 27 Dec a search-based attacker (section 11) covers the whole of what an
+   own defence. Since 26 Dec a search-based attacker (section 11) covers the whole of what an
    attacker can send, not just my ideas, and it found five ways past the defence that my attacks
    missed. The search is still mine. Someone else attacking it would be a stronger test
    ([red-team.md](red-team.md) is the brief), and everything here is still simulation.
@@ -307,8 +307,8 @@ real colluding accounts get through.
    server's answer can lag, and asking it couples EventLens to the server. Since 26 Dec the record
    answers APPLIED, NOT_APPLIED or UNKNOWN, an absence counts only with a watermark covering the
    primary's history, and the gate escalates whatever it can't confirm
-   ([evidence-gate.md](evidence-gate.md)). How often a lagging or down record forces that, and at
-   what cost, is not yet measured.
+   ([evidence-gate.md](evidence-gate.md)). What a lagging, down or slow record costs is measured in
+   evidence-gate.md §6.1 (simulated) and §6.7 (a real PostgreSQL primary and replica).
 7. **Telemetry loss is modelled as independent here.** Each report is lost with the same
    probability. Since 26 Dec, loss in outages (a reporter offline, or all of them at once) is
    measured too ([evidence-gate.md §6.2](evidence-gate.md)). Outages make the telemetry-only guard
@@ -410,7 +410,7 @@ itself.
   its `X-EventLens-Key` header: the game server's key, AWS's key, or none (a player's app). With
   `EVENTLENS_PROVENANCE_ENFORCE=true`, an event whose claims don't match its key is refused with
   403 and the reason. Keys come only from `EVENTLENS_SERVER_KEY` and `EVENTLENS_INFRA_KEY`, never
-  from the repository, and are compared in constant time. Since 27 Dec it also refuses, from a
+  from the repository, and are compared in constant time. Since 26 Dec it also refuses, from a
   player's app, event types only the server can report: turns starting, scores, rounds, the game
   and session starting and ending (section 11).
 - **Player tokens.** With `EVENTLENS_PLAYER_TOKEN_SECRET` set as well, a player's app must send the

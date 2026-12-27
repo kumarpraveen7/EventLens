@@ -80,8 +80,8 @@ and don't count.
    - the diagnosis;
    - the repairs reaching others that were approved or held.
 
-`redteam/` has three examples: two attacks that won before 27 Dec and are stopped now, and one that
-still wins with the door off.
+`redteam/` has three examples. Two won against the defence as it was at 8ab2ecd and are stopped
+now; one still wins with the door off.
 
 ## What to send back
 

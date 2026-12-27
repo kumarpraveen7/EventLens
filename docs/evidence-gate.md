@@ -54,14 +54,15 @@ Otherwise it is `UNKNOWN`, with the reason: `NOT_CAUGHT_UP`, `NO_WATERMARK`, `TO
 `FUTURE_DATED`. Before the fourth review (26 Dec), a future-dated answer had a negative age and
 passed. **Absence in a stale replica is UNKNOWN, not NOT_APPLIED.**
 
-For the PostgreSQL testbed (planned for 18–31 Jan), the two positions map onto WAL positions:
+On PostgreSQL (`PostgresRecord`, §6.7), the two positions are WAL positions:
 
-1. Read `pg_current_wal_lsn()` on the primary. This is `requiredThrough`.
+1. Read `pg_current_wal_flush_lsn()` on the primary. This is `requiredThrough`: every commit
+   acknowledged before the question is at or below it.
 2. Read `pg_last_wal_replay_lsn()` on the replica. This is `coveredThrough`.
 3. Run the query on the replica.
 
 The order matters. The query's snapshot is taken after step 2, so it includes everything up to
-`coveredThrough`. This is the design; it hasn't been run against PostgreSQL yet.
+`coveredThrough`. §6.7 tests this against a real primary and streaming replica.
 
 **Asking the record safely.** `SystemOfRecord.bounded` (and `withTimeout`, its default form) asks
 the record on its own virtual thread:
@@ -629,8 +630,9 @@ machine at every push to main, and attaches all the reports to the run.
 - **Seeds vary the incidents, forgeries and loss, not the simulator's design.** The attacks and the
   defence still have the same author, and the simulated games share one generator.
 - **The running app has no record**, so it escalates every re-scoring. That is the intended
-  fail-closed default. A deployment would connect the game server's database through
-  `SystemOfRecord`, with answers scoped to the room.
+  fail-closed default. `PostgresRecord` exists and is tested (§6.7), but the app doesn't configure
+  one, and the PostgreSQL driver is a test dependency only. A deployment would connect the game
+  server's database through `SystemOfRecord`, with answers scoped to the room.
 - **The idempotency assumptions** (§3) are assumptions. An idempotency key existing is not proof that
   the consumer enforces it. On the testbed, a consumer that enforces a unique key per event gives
   one effect for duplicate and concurrent deliveries (§6.7). That shows the assumption can be met,
@@ -642,9 +644,7 @@ machine at every push to main, and attaches all the reports to the run.
   remediation still hold only where the game server offers `rescoreIfUnscored` atomically. The
   paper can say this is achievable on a standard database, and should say what the backend must
   provide.
-- **The running app still has no record connected.** `PostgresRecord` exists and is tested, but the
-  app doesn't configure one, and the PostgreSQL driver is a test dependency only.
-- **The attacks were mine until 27 Dec.** A search-based attacker that knows the defence then
+- **The attacks were mine until 26 Dec.** A search-based attacker that knows the defence then
   found five ways past it that my nine attacks never tried, and they are fixed ([forgery.md
   §11](forgery.md)). The search is mine too. `docs/red-team.md` is the brief for someone else to
   attack it.
