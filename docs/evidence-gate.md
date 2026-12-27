@@ -11,21 +11,15 @@ incidents, seed 7 for the forgeries). The code is in `com.eventlens.provenance`:
 `RepairDecision`, `RecordAnswer` and `SystemOfRecord`. The evaluation is in
 `com.eventlens.simulation.EvidenceGateEvaluation`.
 
-## 1. Why the guard needed changing
+## 1. Why a three-valued record is necessary
 
-The guard of 23–24 Dec (docs/forgery.md §6–9) let a re-scoring run automatically if nothing in
-telemetry showed the turn had been scored. Its system of record answered only yes or no. Four
-situations all came out as "no":
+A telemetry-only policy can mistake the absence of a score report for proof that the turn was not
+scored. That inference is unsafe: the report may have been lost, the replica may be behind, or the
+record may be unavailable or timed out. These cases must not collapse into "not applied".
 
-- the turn really wasn't scored;
-- the score report was lost on its way to EventLens;
-- the database replica asked was behind the primary;
-- the record was down or timed out (the tracker treated a failure as no answer).
-
-The first is a reason to re-score. The other three are reasons to wait. With the old yes/no
-answers, a lagging replica approves scoring the same turn twice
-(`EvidenceGateTest.aStaleReplicaCannotGiveATrustedNotApplied` shows the old policy doing it). An
-outside review (26 Dec) pointed this out and set six acceptance criteria (§5).
+The policy therefore distinguishes a confirmed effect, a confirmed absence with sufficient
+history coverage, and an unknown state. The tests include a lagging-replica case showing how a
+boolean yes/no record can approve a duplicate score.
 
 ## 2. The system of record answers in three ways
 
@@ -52,8 +46,8 @@ The gate trusts the absence only if all of these hold (`RecordAnswer.trusted`):
   `max-clock-skew-ms`).
 
 Otherwise it is `UNKNOWN`, with the reason: `NOT_CAUGHT_UP`, `NO_WATERMARK`, `TOO_OLD` or
-`FUTURE_DATED`. Before the fourth review (26 Dec), a future-dated answer had a negative age and
-passed. **Absence in a stale replica is UNKNOWN, not NOT_APPLIED.**
+`FUTURE_DATED`. A future-dated answer is rejected rather than treated as fresh. **Absence in a
+stale replica is UNKNOWN, not NOT_APPLIED.**
 
 On PostgreSQL (`PostgresRecord`, §6.7), the two positions are WAL positions:
 
@@ -74,8 +68,8 @@ the record on its own virtual thread:
   returns, so a call that ignores interruption (a blocked socket read) still counts. Past the cap,
   the caller gets `UNKNOWN (OVERLOADED)` at once, and nothing new is started. A hung database
   therefore costs at most 32 threads, not one per request.
-- **Failure.** A record that throws gives `UNKNOWN (UNAVAILABLE)`. Before 26 Dec, a failure read as
-  "not applied".
+- **Failure.** A record that throws gives `UNKNOWN (UNAVAILABLE)`; a failed read is never treated
+  as "not applied".
 
 `SystemOfRecord.NONE`, used when no record is connected, answers `UNKNOWN (NO_RECORD)`.
 
@@ -225,10 +219,9 @@ decisions (`EvidenceGateTest.explains`):
 - every ESCALATE has a blocking reason;
 - every ALLOW has positive grounds and no blocking reason.
 
-**Earlier results are unchanged.** All 16 reports `mvn test` wrote before this change are
-byte-identical after it. The published "guard" column is the same policy, kept as
-`ProvenanceGuard.trustingTelemetryAbsence()` (the `TELEMETRY_ABSENCE` proof). The "guard + record"
-column is now produced by the gate, with identical numbers.
+The telemetry-only guard remains as the comparison policy
+(`ProvenanceGuard.trustingTelemetryAbsence()`, using the `TELEMETRY_ABSENCE` proof). The
+"guard + record" results are produced by the evidence gate.
 
 ## 5. Acceptance criteria and their tests
 
@@ -240,16 +233,6 @@ column is now produced by the gate, with identical numbers.
 | 4. UNKNOWN never authorises a repair reaching others | `unknownNeverAuthorisesARepairThatReachesOthers`: every UNKNOWN cause × every kind of support, alone and next to a confirmed turn. |
 | 5. Every decision has reasons and evidence references | `everyDecisionNamesItsReasonsAndEvidence`, `EvidenceGateEvaluationTest` (all 100,056 decisions), `EventIngestControllerTest.repairDecisionsExplainTheRepairPlan`. |
 | 6. Each repair is judged on its own scope | `eachRepairIsJudgedOnItsOwnScope` (one player: the snapshot to their phone runs, the re-scoring waits), `aRescoreOfSeveralTurnsIsJudgedTurnByTurn`. |
-
-The fourth review (26 Dec) raised four findings. Three are fixed and tested; the fourth is for the
-testbed.
-
-| Finding | Tests (`EvidenceGateTest`) |
-|---|---|
-| A. Time of check vs time of use | `anAllowRunBlindlyCanStillScoreATurnTwice` (the race, shown happening), `theConditionalOperationClosesTheRace`, `runningTheSameAllowManyTimesAtOnceHasOneEffect` (32 executors, one key), `differentRepairsRacingOnOneTurnStillScoreItOnce` (32 executors with different keys, 20 rounds), `decisionsCarryWhatMustStillHoldAndAStableKey`, `anEscalatedRepairRunsOnlyOnceAPersonApproves`. Every decision in the evaluation also carries a key, and a precondition per turn for re-scorings. |
-| B. A timeout didn't cancel the call | `aTimedOutCheckIsCancelled`, `outstandingChecksAreCapped` (a call that ignores interruption keeps its slot until it ends; past the cap, UNKNOWN at once) |
-| C. Future-dated answers passed | `anAnswerDatedInTheFutureIsNotProof`; future-dated answers are also in the criterion 1, 4 and 5 sweeps. |
-| D. Idempotency assumptions unverified | Not testable in the simulation. It is a testbed acceptance test (§6). |
 
 **Do the tests catch real mistakes?** Eleven deliberate breakages were each tried, then reverted:
 
@@ -295,14 +278,14 @@ arrives. It answers one of four ways:
 - **replica**: some time behind, with both watermarks;
 - **replica that waits**: up to 1 s for the replica to reach the primary's position before
   answering;
-- **yes/no replica**: answers "not scored" with no watermark, like the record before 26 Dec.
+- **yes/no replica**: answers "not scored" with no watermark, like a boolean record without coverage metadata.
 
 A share of checks can also fail or time out.
 
 Two policies decide the same findings:
 
 - the gate's default;
-- the 23–24 Dec yes/no guard, for which a record that can't confirm a score means "not scored".
+- the legacy yes/no guard, for which a record that can't confirm a score means "not scored".
 
 Re-scorings are counted per turn. "Unsafe" means the server had already scored the turn when the
 repair was decided. The incidents are the 300 genuine ones (seed 42) and the nine forgeries, with
@@ -387,7 +370,7 @@ The full table, with every combination, is in `target/bursty-loss.md`.
 
 ### 6.4 Sanitising the telemetry against limiting its authority
 
-**The question** (third and fourth reviews): AIOpsShield (Pasquini et al., USENIX Security 2026)
+**The comparison question:** AIOpsShield (Pasquini et al., USENIX Security 2026)
 protects an AI operations agent by masking telemetry values a user can control. Does that protect
 repairs here, and what does each approach cost in diagnostic utility and availability?
 
@@ -580,11 +563,6 @@ The yes/no guard's 41% follows from the set-up: it approves exactly the scored t
 was behind (40% here). Each seed shows the same pattern (`target/postgres-testbed.md` has the table
 by seed). These are the shapes §6.1 found in simulation, now from PostgreSQL's own replication.
 
-An earlier version of this run executed every policy's approvals on one shared game server, so its
-"none scored twice, none left unscored" described the union of the policies, not each one. Giving
-each policy its own copy also showed that the request-key table must be scoped to the room's game
-server: with one global key table, the first policy's keys blocked the others' runs.
-
 **Reproducing it.** `scripts/reproduce-pg-testbed.sh` starts a fresh primary and replica, runs the
 seven tests and seeds 1–5, and writes `target/postgres-testbed.md` with the full commit hash and
 whether the checkout had uncommitted changes. The decision and execution tables reproduce exactly
@@ -645,10 +623,10 @@ machine at every push to main, and attaches all the reports to the run.
   remediation still hold only where the game server offers `rescoreIfUnscored` atomically. The
   paper can say this is achievable on a standard database, and should say what the backend must
   provide.
-- **The attacks were mine until 26 Dec.** A search-based attacker that knows the defence then
-  found five ways past it that my nine attacks never tried, and they are fixed ([forgery.md
-  §11](forgery.md)). The search is mine too. `docs/red-team.md` is the brief for someone else to
-  attack it.
+- **Attacker independence is limited.** The original hand-built attacks and the search-based
+  attacker were developed by the project author. The search found five patterns absent from the
+  initial suite; they are fixed and retained as tests ([forgery.md §11](forgery.md)). Independent
+  red-team evaluation remains open; see `docs/red-team.md`.
 - **The sanitiser is AIOpsShield-inspired, not AIOpsShield** (§6.4). Its masking is generous:
   everything a canary could reach. Its result follows from where the forged symptom lives, not from
   details of the implementation.
