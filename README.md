@@ -1,5 +1,7 @@
 # EventLens
 
+[![Reproduce the results](https://github.com/kumarpraveen7/EventLens/actions/workflows/reproduce.yml/badge.svg)](https://github.com/kumarpraveen7/EventLens/actions/workflows/reproduce.yml)
+
 EventLens is a Spring Boot service for finding dropped events in event-driven games, and for
 deciding, from evidence whose source it checks, whether each repair it proposes may run
 automatically.
@@ -39,9 +41,10 @@ This is the research contribution. For every repair EventLens proposes, the evid
 - **ALLOW**: approved to run automatically. It needs positive grounds: either the repair reaches
   only the reporting player's own app, or all of these hold:
   - the evidence is complete;
-  - it is corroborated by something a player's app can't write (the game server, AWS, or two
-    authenticated players);
-  - for a re-scoring, the game server's record confirms the turn is still unscored.
+  - it is corroborated by something a player's app can't write (the game server or AWS), or by two
+    authenticated players;
+  - for a re-scoring, players' agreement doesn't count: the server or AWS must have reported on that
+    very turn, and the game server's record must confirm the turn is still unscored.
 - **DENY**: the effect already happened. The server reported the score, or its record holds it.
 - **ESCALATE**: anything else. A person decides, and the decision says why.
 
@@ -52,7 +55,9 @@ primary's history. Absence on a lagging replica is UNKNOWN.
 
 **Why the app escalates every re-scoring today.** No system of record is connected yet, so it can't
 confirm a turn is unscored. An UNKNOWN answer never approves a repair that reaches other players.
-Connecting one (`SystemOfRecord`) lets re-scorings run automatically.
+Connecting one (`SystemOfRecord`) lets re-scorings run automatically. A PostgreSQL implementation
+(`PostgresRecord`) exists and is tested against a real primary and replica, but isn't wired into
+the app yet.
 
 **What ALLOW does and doesn't promise.** It authorises on what was observed at decision time. Each
 decision carries preconditions and an idempotency key. A re-scoring must run through the game
@@ -95,8 +100,9 @@ whose score report was lost (514 really scored):
 
 Run blind, every unsafe approval scored a turn twice. Run through the PostgreSQL
 `rescoreIfUnscored`, none did. The record's watermarks are PostgreSQL's own WAL positions.
-`scripts/reproduce-pg-testbed.sh` reproduces this from nothing, and a GitHub workflow reruns every
-result on a fresh machine at each push.
+`scripts/reproduce-pg-testbed.sh` reproduces this from nothing. The GitHub workflow (the badge at
+the top) reruns `mvn test` and the testbed on a fresh machine with Java 21 at each push, and attaches
+every report to the run.
 
 **A search-based attacker.** My nine hand-built attacks were my own ideas. So a search-based
 attacker that knows the defence tries everything a cheater can send: 100,000 attacks of 1–6 forged
@@ -299,8 +305,8 @@ single cause: a reordered event is first reported as a sequence gap.
 
 An optional reorder window (`eventlens.reorder-window-ms`) trades detection delay for precision. On
 a simulated medium network, a 1.5 s window raises sequence-gap precision from 0.51 to 0.96 with no
-loss of recall (0.50 to 0.96 pooled over ten more seeds). Across network conditions, a window near the 95th percentile of reorder delay gives
-the same result.
+loss of recall (0.50 to 0.96 pooled over ten more seeds). Across network conditions, a window near
+the 95th percentile of reorder delay gives the same result.
 
 ![Reorder window trade-off](docs/figures/reorder-window-tradeoff.png)
 
@@ -351,7 +357,9 @@ and prompt-injection attempts, for accuracy and for trust. With qwen2.5:7b on 10
   to a person fall from 28 to 5.
 
 Every model reply is committed under `docs/results/` and replayed by the tests, so these numbers
-are reproducible without the model. See [docs/diagnosis.md](docs/diagnosis.md).
+are reproducible without the model. The rules alone, over ten seeds of 300 incidents, name a true
+cause 98.0% of the time, and are right in 99.6% of the cases they act on without escalating. See
+[docs/diagnosis.md](docs/diagnosis.md).
 
 ## Symptom forgery and provenance-aware diagnosis
 
@@ -380,15 +388,17 @@ reported them. Claims the server's own record contradicts don't count. Causes th
 need evidence a player's app can't write, or the same claim from two players. The rule underneath:
 one player's word alone can't trigger anything that affects anyone else.
 
-- Of the 900 forged incidents, none had a repair reaching anyone else approved to run automatically.
+- Of the 900 forged incidents, none had a repair reaching anyone else approved to run automatically
+  (0 of 9,000 over ten seeds).
 - Seven of the nine attacks were stopped, for the rules and for the recorded qwen2.5:7b replies
   alike. The other two are lies about the attacker's own phone, and their repair goes only to that
   phone.
 - On the 300 genuine incidents it held back no correct diagnosis. It took out the 57 re-scorings of
   turns the server had already scored, and kept all 1,164 still needed.
 - Limits, measured: two real colluding accounts look exactly like a real slowdown two players see,
-  and get through. One cheater using a second player's id is caught, but only with player tokens:
-  with ids taken at face value it got through every time.
+  and get the cause blamed. The search-based attacker (above) confirms this, and finds no way for
+  them to get a repair reaching others approved. One cheater using a second player's id is caught,
+  but only with player tokens: with ids taken at face value it got through every time.
 
 **When telemetry itself is lost**, a lost report looks like a lost message. At 5% loss, 134
 re-scorings of already-scored turns get past the guard, because the evidence is the server's own
@@ -400,8 +410,10 @@ Turning this into a decision on each repair is the evidence gate
 ([above](#evidence-gated-remediation)).
 
 The guard runs in the live API (`/recovery-plan`, `/repair-decisions`, `/diagnosis`). The live app
-has no system of record yet, so it escalates every re-scoring (`NO_SYSTEM_OF_RECORD`). The door is opt-in, with one key
-per reporter and a per-room player token, all from environment variables. Per-room memory is bounded, and checkpoint deadlines
+has no system of record yet, so it escalates every re-scoring (`NO_SYSTEM_OF_RECORD`). The door is
+opt-in, with one key per reporter and a per-room player token, all from environment variables. It
+also refuses, from a player's app, event types only the server can report (a turn starting, a
+score, the game ending). Per-room memory is bounded, and checkpoint deadlines
 (`eventlens.checkpoint.deadline-ms`, 2 s in the app) stop telemetry reported hop by hop from being
 flagged as dropped. See [docs/forgery.md](docs/forgery.md).
 
