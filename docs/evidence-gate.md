@@ -11,6 +11,10 @@ incidents, seed 7 for the forgeries). The code is in `com.eventlens.provenance`:
 `RepairDecision`, `RecordAnswer` and `SystemOfRecord`. The evaluation is in
 `com.eventlens.simulation.EvidenceGateEvaluation`.
 
+For selected implementation decisions and corrections made during development, see
+[development-log.md](development-log.md). This document describes the current policy and
+its evaluation.
+
 ## 1. Why a three-valued record is necessary
 
 A telemetry-only policy can mistake the absence of a score report for proof that the turn was not
