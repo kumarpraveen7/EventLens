@@ -2,12 +2,22 @@
 
 [![Reproduce the results](https://github.com/kumarpraveen7/EventLens/actions/workflows/reproduce.yml/badge.svg)](https://github.com/kumarpraveen7/EventLens/actions/workflows/reproduce.yml)
 
-EventLens is a Spring Boot service for finding dropped events in event-driven games, and for
-deciding, from evidence whose source it checks, whether each repair it proposes may run
-automatically.
-The first use case is inspired by a real-time Antakshari flow built around Amazon IVS Stage,
-IVS chat/custom events, EventBridge, SQS, Lambda, and a backend moderator that is the source
-of truth for Android and iOS clients.
+EventLens is a Spring Boot prototype for **evidence-gated remediation** in event-driven systems.
+Before a proposed repair runs, it checks three things:
+
+- who reported the evidence for the repair;
+- whether that evidence is complete and corroborated;
+- what the application's own record says has already happened.
+
+It then allows the repair, denies it, or escalates it to a person, and says why. The research
+question is how to authorise repairs safely when the telemetry behind them is incomplete,
+inconsistent or forged.
+
+Its first evaluated case study is a real-time multiplayer game. The game is an Antakshari flow built
+around Amazon IVS Stage, IVS chat/custom events, EventBridge, SQS, Lambda, and a backend moderator
+that is the source of truth for Android and iOS clients. The detection, repairs and demo below
+belong to that case study. [docs/evidence-gate.md §8](docs/evidence-gate.md) separates what is
+general from what the game supplies.
 
 ## What it detects
 

@@ -3,7 +3,8 @@
 Each repair EventLens proposes now gets one of three decisions: **ALLOW** (approved to run
 automatically), **DENY** (must not run) or **ESCALATE** (a person decides). Every decision comes
 with its reasons and the evidence behind it. This is the policy the paper is about. Detection,
-the repair planner and diagnosis are the setting it runs in.
+the repair planner and diagnosis are the setting it runs in. §8 separates what is general from
+what the multiplayer game supplies.
 
 `mvn test` regenerates every number here into `target/evidence-gate.md` (seed 42 for genuine
 incidents, seed 7 for the forgeries). The code is in `com.eventlens.provenance`: `EvidenceGate`,
@@ -654,3 +655,70 @@ machine at every push to main, and attaches all the reports to the run.
 - **Diagnosis and repair are separate decisions.** A diagnosis can pass every check (the cause is
   well supported), while the re-scoring it recommends is still escalated, because the record can't
   confirm the turn is unscored. The demo now says so.
+
+## 8. What is general, and what the game supplies
+
+The policy is meant for any event-driven system that decides whether to repeat or correct an
+operation, when the evidence about what already happened can't be taken on trust. The multiplayer
+game is the case study it is implemented and evaluated in.
+
+**What is general** (the principles):
+
+- **Positive authorisation.** A repair runs on its own only on positive grounds, never because
+  nothing argued against it.
+- **Provenance.** Every piece of evidence carries who reported it and how it arrived.
+- **Corroboration from beyond the party that benefits.** For a repair that reaches others, the
+  evidence must come from something the claimant can't write.
+- **The application's record as the authority, with its uncertainty explicit.** The record answers
+  APPLIED, NOT_APPLIED or UNKNOWN. "Not applied" counts only with a watermark covering the
+  primary's history, and UNKNOWN never authorises a repair that reaches others.
+- **Conditional execution.** An approved repair carries preconditions and an idempotency key, and
+  runs through an atomic check-and-act.
+
+**What the domain supplies.** Four inputs. The game's are in the code; the payments column is an
+illustrative mapping, not a second implementation and not an experiment:
+
+| Input | The game (implemented and evaluated) | Payments (illustrative only) |
+|---|---|---|
+| **What each repair reaches** | The player's own app, the game room, or AWS (`EvidenceGate.scopeOf`) | The customer's device, one account or order, or the payment infrastructure |
+| **Which repairs are safe to repeat, and which need proof the effect hasn't happened** | Replaying events, a dead-letter queue or an EventBridge redrive is safe to repeat (`SAFE_TO_REPEAT`); re-scoring a turn needs proof it wasn't scored (`CONFIRM_ABSENCE_BEFORE`) | Re-sending a refund confirmation, or replaying a processor's webhook to a consumer that de-duplicates, is safe to repeat; issuing a refund needs proof none was issued |
+| **The question the record answers** | Was this turn scored? Was this event applied? (`SystemOfRecord`) | Has this refund been issued, and is it settled? (the ledger) |
+| **Who may report which state** | Only the game server can say a turn started or a score was given (`Reporter.SERVER_ONLY_TYPES`) | A customer can report a refund never arrived; only the ledger or the payment processor can say one was issued |
+
+**A worked example in payments** (illustrative, not run). A customer's app reports that a refund
+never arrived, and asks for it again: the same claim as "my score never came".
+
+- **The ledger shows the refund committed.** DENY: a second refund would pay twice. The decision
+  records the ledger's answer as the reason.
+- **The ledger replica read is behind the primary.** Its "no refund" is UNKNOWN. ESCALATE.
+- **The ledger shows no refund, and the processor reports that it failed.** ALLOW, through an
+  atomic "refund if not already refunded" with an idempotency key, the analogue of
+  `rescoreIfUnscored`.
+- **Only the customer's app says it failed.** ESCALATE, however many times it says so. This is the
+  payments version of the game's rule that a re-scoring needs the server's own evidence, not
+  players' agreement.
+
+Payments needs more than the game's two answers. A refund can be pending, reversed or partly
+settled. A real adapter would have to define its effects precisely, and "pending" would have to
+count as UNKNOWN, not as proof of absence.
+
+**The code is not domain-neutral yet.** The principles are general, but the current
+implementation names the game throughout:
+
+- `RecoveryActionType` is the game's repairs.
+- The re-scoring rules work on turns (`turnIds`, `turnAnswers`).
+- The reporters are a player's app, the game server and AWS (`Reporter`).
+- The causes that affect everyone are the game's (`ProvenanceGuard.SHARED_CAUSES`), and so are the
+  detector's rules, such as chat order.
+
+Moving the four inputs behind an interface, with the game as one implementation, is future work.
+It isn't done now, because a generic core with one domain plugged in is no evidence of generality.
+
+**What the paper can claim, and on what evidence:**
+
+| Claim | Support |
+|---|---|
+| Evidence-gated remediation is a general problem for event-driven systems | Conceptual: the principles above, and the payments mapping |
+| EventLens implements the policy in a multiplayer system, and it holds there | Implemented and evaluated: §4–§6, the PostgreSQL testbed and the search-based attacker |
+| The policy would apply to payments or order processing | Illustrative mapping only; not implemented or validated |
+
