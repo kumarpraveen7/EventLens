@@ -77,13 +77,25 @@ equal in this comparison. Full results are in [docs/forgery.md](docs/forgery.md)
 Requirements: Java 21. Python 3 is needed for the demo. Docker and PostgreSQL 16 are needed for the
 standalone database testbed.
 
+Run the tests:
+
 ```bash
 mvn test
+```
+
+Start the app in one terminal:
+
+```bash
 mvn spring-boot:run
+```
+
+Run the demo in a second terminal:
+
+```bash
 python3 scripts/demo.py
 ```
 
-Run the app and demo in separate terminals. Reproduce the PostgreSQL primary/replica tests with:
+Reproduce the PostgreSQL primary/replica tests with:
 
 ```bash
 ./scripts/reproduce-pg-testbed.sh
