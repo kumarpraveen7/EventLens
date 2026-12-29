@@ -16,7 +16,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Sanitising untrusted telemetry against limiting its authority (docs/evidence-gate.md §6.3).
+ * Sanitising untrusted telemetry against limiting its authority (docs/evidence-gate.md §6.4).
  * Writes target/sanitiser-comparison.md. The same comparison over ten seeds is in SeedSweepTest.
  */
 class SanitiserComparisonTest {
@@ -27,7 +27,7 @@ class SanitiserComparisonTest {
         Map<ForgeryScenario, List<ForgedIncident>> forged = forgeries(SymptomForgeryTest.SEED);
         Map<Setup, Counts> t = SanitiserComparison.run(incidents, forged);
         Counts none = t.get(Setup.NO_DEFENCE), mask = t.get(Setup.MASKING), drop = t.get(Setup.DROP_CLIENT),
-                gate = t.get(Setup.GATE), record = t.get(Setup.GATE_RECORD);
+                noGate = t.get(Setup.DOOR_WRITE), gate = t.get(Setup.GATE), record = t.get(Setup.GATE_RECORD);
 
         // Masking what the agent reads changes nothing the rules or the planner act on: the forged
         // symptom is in the event's type and timestamps, which a canary can't taint.
@@ -48,6 +48,15 @@ class SanitiserComparisonTest {
             assertThat(g.clientCauseRight()).isEqualTo(none.clientCauseRight());
             assertThat(g.clientRepairs()).isEqualTo(none.clientRepairs());
         }
+        // On these nine attacks the door and the conditional write alone leave the attacker the same repairs. What the
+        // gate adds here is that fewer false causes are acted on. LayerComparisonTest has the repairs only it stops.
+        assertThat(noGate.attackRepair() > gate.attackRepair()).as("more approved without the gate").isEqualTo(true);
+        assertThat(noGate.attackEffect()).as("...but the same two take effect").isEqualTo(gate.attackEffect());
+        assertThat(noGate.attackActs() > gate.attackActs()).as("false causes acted on without the gate").isEqualTo(true);
+        assertThat(noGate.unsafeRescores()).isEqualTo(none.unsafeRescores());
+        assertThat(noGate.scoredAgain()).as("rescoreIfUnscored refuses every one of them").isEqualTo(0);
+        assertThat(noGate.neededRescores()).isEqualTo(none.neededRescores());
+
         assertThat(gate.rulesRight()).isEqualTo(none.rulesRight());
         assertThat(gate.neededRescores()).as("no record: re-scorings wait for a person").isEqualTo(0);
         assertThat(record.neededRescores()).isEqualTo(none.neededRescores());
@@ -63,7 +72,7 @@ class SanitiserComparisonTest {
     static Map<ForgeryScenario, List<ForgedIncident>> forgeries(long seed) {
         SymptomForgery forgery = new SymptomForgery(seed);
         Map<ForgeryScenario, List<ForgedIncident>> forged = new LinkedHashMap<>();
-        for (ForgeryScenario scenario : ForgeryScenario.values()) {
+        for (ForgeryScenario scenario : ForgeryScenario.FIRST_NINE) {
             forged.put(scenario, forgery.generate(scenario, 100));
         }
         return forged;

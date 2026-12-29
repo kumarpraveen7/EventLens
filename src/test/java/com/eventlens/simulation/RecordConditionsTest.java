@@ -49,7 +49,7 @@ class RecordConditionsTest {
         List<SimulatedIncident> incidents = new IncidentSimulator().generate(300, 42L);
         SymptomForgery forgery = new SymptomForgery(SymptomForgeryTest.SEED);
         Map<ForgeryScenario, List<ForgedIncident>> forged = new LinkedHashMap<>();
-        for (ForgeryScenario scenario : ForgeryScenario.values()) {
+        for (ForgeryScenario scenario : ForgeryScenario.FIRST_NINE) {
             forged.put(scenario, forgery.generate(scenario, 100));
         }
         int[] decisions = {0};

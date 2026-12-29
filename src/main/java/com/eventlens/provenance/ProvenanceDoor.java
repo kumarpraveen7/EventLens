@@ -21,7 +21,7 @@ import java.util.HexFormat;
  *   <li><b>Which player:</b> a player's app sends the {@value #PLAYER_HEADER} token the game server
  *       issued it for this room ({@link #playerToken}). The player it names is who sent the event,
  *       whatever participant id the event itself carries, and an event claiming to be a different
- *       player is refused. Corroboration counts these players, so one cheater can't pose as two.</li>
+ *       player is refused. Evidence names these players, so one cheater can't pose as two.</li>
  * </ul>
  *
  * <p>With the door off, every claim is taken at face value, the participant id included.
@@ -42,7 +42,7 @@ public class ProvenanceDoor {
      *
      * @param channel the reporter its credentials belong to
      * @param player  for a player's app, the authenticated player; null when the app wasn't
-     *                identified (such reports all count as a single reporter for corroboration)
+     *                identified (such reports all count as a single reporter)
      */
     public record Admission(Reporter channel, String player) {
     }

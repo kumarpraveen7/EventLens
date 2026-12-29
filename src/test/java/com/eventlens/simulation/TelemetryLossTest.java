@@ -38,7 +38,7 @@ class TelemetryLossTest {
 
         SymptomForgery forgery = new SymptomForgery(SymptomForgeryTest.SEED);
         Map<ForgeryScenario, List<ForgedIncident>> forged = new LinkedHashMap<>();
-        for (ForgeryScenario scenario : ForgeryScenario.values()) {
+        for (ForgeryScenario scenario : ForgeryScenario.FIRST_NINE) {
             forged.put(scenario, forgery.generate(scenario, 100));
         }
         List<AttackRow> attacks = new ArrayList<>();

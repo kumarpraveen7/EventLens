@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Reproduces docs/evidence-gate.md §6.7 from nothing: a fresh PostgreSQL primary and streaming
-# replica, the seven testbed tests, and the comparison over seeds 1-5. Writes
+# replica, the ten testbed tests, and the comparison over seeds 1-5. Writes
 # target/postgres-testbed.md, which names the commit the numbers came from.
 #
 #   scripts/reproduce-pg-testbed.sh

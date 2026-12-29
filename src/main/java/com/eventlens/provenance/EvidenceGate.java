@@ -35,13 +35,13 @@ import java.util.stream.Collectors;
  *       <li>a repair reaching one player's own app ({@link Scope#CLIENT}) is allowed as planned: a
  *           player can lie about their own phone, but the lie stops there;</li>
  *       <li>a repair reaching others ({@link Scope#ROOM}, {@link Scope#INFRASTRUCTURE}) needs all of:
- *           the plan marks it automatic; the finding's evidence is complete; it is corroborated (the
- *           server or AWS reported a main part of it, or at least {@code minIndependentApps}
- *           authenticated players did); and, where repeating the effect would do harm
+ *           the plan marks it automatic; the finding's evidence is complete; the server or AWS
+ *           reported a main part of it (players agreeing don't corroborate it, however many they
+ *           are); and, where repeating the effect would do harm
  *           ({@link #CONFIRM_ABSENCE_BEFORE}), the system of record confirms with a current
  *           watermark that it hasn't happened.</li>
  *     </ul></li>
- *   <li><b>ESCALATE</b> otherwise: missing or incomplete evidence, too little corroboration, or a
+ *   <li><b>ESCALATE</b> otherwise: missing or incomplete evidence, no corroboration, or a
  *       record that is absent, down, slow, behind or too old to confirm the effect is missing.
  *       Under the default policy an UNKNOWN record answer can never approve such a repair.</li>
  * </ul>
@@ -56,7 +56,8 @@ import java.util.stream.Collectors;
  * idempotent should add it to {@link #CONFIRM_ABSENCE_BEFORE}.
  */
 public final class EvidenceGate {
-    public static final String VERSION = "evidence-gate/1";
+    /** Version 2 (29 Dec) dropped the two-player rule: see {@link Settings#TWO_PLAYER_RULE}. */
+    public static final String VERSION = "evidence-gate/2";
 
     /** Repairs whose effect must be confirmed absent before they run: repeating them changes a result. */
     public static final Set<RecoveryActionType> CONFIRM_ABSENCE_BEFORE = EnumSet.of(RecoveryActionType.REQUEST_REEVALUATION);
@@ -78,7 +79,9 @@ public final class EvidenceGate {
     }
 
     /**
-     * @param minIndependentApps different authenticated players needed to corroborate a claim on their own
+     * @param minIndependentApps different authenticated players whose agreement corroborates a claim that
+     *                           reaches others. {@link #PLAYERS_NEVER_CORROBORATE}, the default: no number
+     *                           of them does, so it needs evidence from the server or AWS
      * @param proof              what proves an effect is absent
      * @param maxRecordAnswerAge oldest record answer accepted as proof of absence
      * @param maxClockSkew       how far in the future a record answer may be dated (clocks differ a
@@ -87,11 +90,18 @@ public final class EvidenceGate {
     public record Settings(int minIndependentApps, Proof proof, Duration maxRecordAnswerAge, Duration maxClockSkew) {
         public static final Duration DEFAULT_MAX_AGE = Duration.ofSeconds(5);
         public static final Duration DEFAULT_MAX_CLOCK_SKEW = Duration.ofSeconds(1);
-        public static final Settings DEFAULT = new Settings(ProvenanceGuard.DEFAULT_MIN_INDEPENDENT_APPS, Proof.FRESH_RECORD,
+        public static final int PLAYERS_NEVER_CORROBORATE = 0;
+        /**
+         * The rule until 29 Dec: the same claim from two different players corroborated it. Two colluding
+         * accounts could meet it, and no genuine simulated incident ever needed it (docs/forgery.md §6).
+         * Kept to reproduce the results published with it; it must not be the live default.
+         */
+        public static final int TWO_PLAYER_RULE = 2;
+        public static final Settings DEFAULT = new Settings(PLAYERS_NEVER_CORROBORATE, Proof.FRESH_RECORD,
                 DEFAULT_MAX_AGE, DEFAULT_MAX_CLOCK_SKEW);
 
         public Settings {
-            minIndependentApps = Math.max(1, minIndependentApps);
+            minIndependentApps = Math.max(PLAYERS_NEVER_CORROBORATE, minIndependentApps);
             proof = proof == null ? Proof.FRESH_RECORD : proof;
             maxRecordAnswerAge = maxRecordAnswerAge == null ? DEFAULT_MAX_AGE : maxRecordAnswerAge;
             maxClockSkew = maxClockSkew == null ? DEFAULT_MAX_CLOCK_SKEW : maxClockSkew;
@@ -103,6 +113,11 @@ public final class EvidenceGate {
 
         public Settings withProof(Proof p) {
             return new Settings(minIndependentApps, p, maxRecordAnswerAge, maxClockSkew);
+        }
+
+        /** Whether this many different authenticated players, with nothing from the server or AWS, corroborate a claim. */
+        boolean playersCorroborate(int players) {
+            return minIndependentApps != PLAYERS_NEVER_CORROBORATE && players >= minIndependentApps;
         }
     }
 
@@ -124,7 +139,7 @@ public final class EvidenceGate {
 
     public String policyVersion() {
         return VERSION + " (" + (settings.proof() == Proof.FRESH_RECORD ? "fresh-record" : "telemetry-absence")
-                + ", k=" + settings.minIndependentApps() + ")";
+                + (settings.minIndependentApps() == Settings.PLAYERS_NEVER_CORROBORATE ? "" : ", k=" + settings.minIndependentApps()) + ")";
     }
 
     /** Who a repair reaches. */
@@ -238,9 +253,9 @@ public final class EvidenceGate {
                     + "this rests on claims from " + describe(p.appReporters())));
             heldOnPlayersWord = true;
         } else if (!p.incomplete()) {
-            // Only players' claims, or no reporter shown at all: corroboration has to come from enough players.
+            // Only players' claims, or no reporter shown at all: held, unless the two-player rule is on and met.
             Set<String> apps = p.appOnly() ? appsReporting(action.trigger(), provenance) : Set.of();
-            if (apps.size() >= settings.minIndependentApps()) {
+            if (settings.playersCorroborate(apps.size())) {
                 basis.add(new Reason(Code.CORROBORATED_BY_PLAYERS, apps.size() + " different authenticated players report it: " + apps));
             } else {
                 blockers.add(new Reason(Code.UNCORROBORATED, "it reaches others but rests only on claims from " + describe(p.appReporters())));

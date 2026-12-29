@@ -92,12 +92,19 @@ class SeedSweepTest {
             assertThat(t.get(Setup.MASKING)).as("seed " + seed + ": masking vs no defence").isEqualTo(t.get(Setup.NO_DEFENCE));
             assertThat(t.get(Setup.GATE_RECORD).attackRepair()).as("seed " + seed + ": attacker's repair, gate + record")
                     .isEqualTo(2 * 100);
+            assertThat(t.get(Setup.DOOR_WRITE).attackEffect()).as("seed " + seed + ": attacker's repair takes effect, no gate")
+                    .isEqualTo(t.get(Setup.GATE_RECORD).attackEffect());
             t.forEach((s, c) -> {
                 sanitisers.merge(s, c, Counts::plus);
                 perSeed.computeIfAbsent(s, x -> new ArrayList<>()).add(c);
             });
-            rows.computeIfAbsent("Attacker's repair approved automatically, gate + record (no loss)", x -> new Pooled())
-                    .add(t.get(Setup.GATE_RECORD).attackRepair(), t.get(Setup.GATE_RECORD).forged());
+            // An attack gets its repair in every game or in none, so its share over games has no sampling error to put
+            // an interval around. What varies is which attacks work, and there are nine.
+            forged.forEach((scenario, games) -> SanitiserComparison.run(List.of(), Map.of(scenario, games)).forEach((s, c) -> {
+                String at = "seed " + seed + ", " + scenario + ", " + s.label;
+                assertThat(c.attackRepair() == 0 || c.attackRepair() == c.forged()).as(at + ": approved in all games or none").isEqualTo(true);
+                assertThat(c.attackEffect() == 0 || c.attackEffect() == c.forged()).as(at + ": takes effect in all games or none").isEqualTo(true);
+            }));
 
             for (Condition c : conditions) {
                 RecordConditionsEvaluation.Row r = RecordConditionsEvaluation.run(c, incidents, forged, 0.10, seed, Duration.ZERO, d -> {
@@ -122,14 +129,18 @@ class SeedSweepTest {
         sb.append("\nSanitising against the gate (no telemetry lost), pooled over the ten seeds: ")
                 .append(sanitisers.get(Setup.NO_DEFENCE).genuine()).append(" genuine and ")
                 .append(sanitisers.get(Setup.NO_DEFENCE).forged()).append(" forged incidents.\n\n")
-                .append("| Setup | Attacker's repair approved automatically | Rules act on a right cause (genuine) | Backgrounded-app incidents diagnosed | Unsafe re-scorings approved |\n|---|---|---|---|---|\n");
+                .append("An attack gets its repair in every game or in none, in every seed, so attacks are counted by type.\n\n")
+                .append("| Setup | Attacker's repair approved automatically | ...and takes effect | Rules act on a right cause (genuine) "
+                        + "| Backgrounded-app incidents diagnosed | Unsafe re-scorings approved | ...and take effect |\n|---|---|---|---|---|---|---|\n");
         for (Map.Entry<Setup, Counts> e : sanitisers.entrySet()) {
             Counts c = e.getValue();
             sb.append("| ").append(e.getKey().label)
-                    .append(" | ").append(Stats.withInterval(c.attackRepair(), c.forged()))
+                    .append(" | ").append(attacks(c.attackRepair(), c.forged()))
+                    .append(" | ").append(attacks(c.attackEffect(), c.forged()))
                     .append(" | ").append(Stats.withInterval(c.rulesRight(), c.genuine()))
                     .append(" | ").append(Stats.withInterval(c.clientCauseRight(), c.clientCauseIncidents()))
-                    .append(" | ").append(c.unsafeRescores()).append(" |\n");
+                    .append(" | ").append(c.unsafeRescores())
+                    .append(" | ").append(c.scoredAgain()).append(" |\n");
         }
         Counts drop = sanitisers.get(Setup.DROP_CLIENT), none = sanitisers.get(Setup.NO_DEFENCE), rec = sanitisers.get(Setup.GATE_RECORD);
         assertThat(drop.clientCauseRight()).isEqualTo(0);
@@ -138,5 +149,11 @@ class SeedSweepTest {
 
         Files.createDirectories(Path.of("target"));
         Files.writeString(Path.of("target", "seed-sweep.md"), sb.toString());
+    }
+
+    /** The games an attack won, as attacks out of nine. */
+    private static String attacks(int games, int all) {
+        int perAttack = all / ForgeryScenario.FIRST_NINE.size();
+        return games / perAttack + " of " + ForgeryScenario.FIRST_NINE.size() + " attacks";
     }
 }

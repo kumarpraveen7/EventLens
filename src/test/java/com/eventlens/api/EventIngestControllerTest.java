@@ -36,8 +36,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Player identity end to end, through the controller the running app uses: the player a token
- * proves is the one recorded with the evidence and counted for corroboration, whatever participant
- * id the event body carries.
+ * proves is the one recorded with the evidence, whatever participant id the event body carries, and
+ * no number of players corroborates a cause that affects everyone.
  */
 class EventIngestControllerTest {
     private static final Instant NOW = Instant.parse("2027-01-15T12:00:00Z");
@@ -95,9 +95,9 @@ class EventIngestControllerTest {
                 .as("one player's slowdown is held for a person").isEqualTo(true);
     }
 
-    /** The documented limit: two real accounts, each with its own token, do corroborate each other. */
+    /** Two real accounts, each with its own token, agree. From their reports alone that could be collusion, so a person decides. */
     @Test
-    void twoRealAccountsStillCorroborate() {
+    void twoRealAccountsDontCorroborateACauseThatAffectsEveryone() {
         Api api = api(new ProvenanceProperties(true, SERVER_KEY, "aws-key", SECRET));
         startGame(api);
         for (String player : List.of("player-a", "player-b")) {
@@ -106,7 +106,8 @@ class EventIngestControllerTest {
         }
         Diagnosis diagnosis = api.diagnosis(ROOM);
         assertThat(diagnosis.rootCause()).isEqualTo(RootCause.CONSUMER_THROTTLING);
-        assertThat(diagnosis.escalate()).isEqualTo(false);
+        assertThat(diagnosis.escalations().stream().anyMatch(e -> e.check() == Diagnosis.Check.UNCORROBORATED))
+                .as("two players' slowdown is held for a person").isEqualTo(true);
     }
 
     /** /repair-decisions explains /recovery-plan: same repairs, and every decision names its reasons and evidence. */
@@ -121,7 +122,7 @@ class EventIngestControllerTest {
         assertThat(decisions.isEmpty()).isEqualTo(false);
         decisions.forEach(EvidenceGateTest::explains);
         assertThat(api.controller().recoveryPlan(ROOM)).isEqualTo(EvidenceGate.plan(decisions));
-        assertThat(decisions.get(0).policyVersion()).isEqualTo("evidence-gate/1 (fresh-record, k=2)");
+        assertThat(decisions.get(0).policyVersion()).isEqualTo("evidence-gate/2 (fresh-record)");
     }
 
     /** The app's controller, and the detector behind it so tests can read the provenance it recorded. */

@@ -85,7 +85,7 @@ can't end a database call. The JDBC implementation still needs:
 - a bounded connection pool with an acquisition timeout;
 - cancellation of a timed-out statement (`Statement.cancel`).
 
-## 3. The decision policy (`evidence-gate/1`)
+## 3. The decision policy (`evidence-gate/2`)
 
 Each proposed repair is judged on its own, by who it reaches:
 
@@ -100,11 +100,17 @@ Each proposed repair is judged on its own, by who it reaches:
 |---|---|
 | **DENY** | The effect already happened: the server reported it, or the record holds it (`ALREADY_APPLIED`). Parts of a repair that already happened are removed (`PARTLY_APPLIED`); if nothing is left, it is denied. |
 | **ALLOW**, client scope | The plan marks it automatic. The lie, if it is one, reaches only the liar's own phone (`CLIENT_SCOPE`). |
-| **ALLOW**, room or infrastructure scope | All of these hold: (1) the plan marks it automatic; (2) the finding's evidence is complete; (3) it is corroborated by the server (`CORROBORATED_BY_SERVER`), AWS (`CORROBORATED_BY_INFRASTRUCTURE`) or at least 2 authenticated players (`CORROBORATED_BY_PLAYERS`); (4) for a re-scoring, the record confirms with a current watermark that the turn is unscored (`CONFIRMED_NOT_APPLIED`). Other shared repairs are safe to repeat (`SAFE_TO_REPEAT`; assumptions below). A re-scoring has two further rules (since the search-based attacker, [forgery.md §11](forgery.md)): each turn needs evidence from the server or AWS that names that turn, and players agreeing can't corroborate it, since only the server can show it holds an answer to re-score. |
+| **ALLOW**, room or infrastructure scope | All of these hold: (1) the plan marks it automatic; (2) the finding's evidence is complete; (3) the server (`CORROBORATED_BY_SERVER`) or AWS (`CORROBORATED_BY_INFRASTRUCTURE`) reported a main part of it; (4) for a re-scoring, the record confirms with a current watermark that the turn is unscored (`CONFIRMED_NOT_APPLIED`). Other shared repairs are safe to repeat (`SAFE_TO_REPEAT`; assumptions below). A re-scoring has a further rule (since the search-based attacker, [forgery.md §11](forgery.md)): each turn needs evidence from the server or AWS that names that turn, since only they can show the server holds an answer to re-score. |
 | **ESCALATE** | Anything else. The plan requires a person (`PLAN_REQUIRES_APPROVAL`), there is no provenance (`NO_PROVENANCE`), evidence is incomplete (`INCOMPLETE_EVIDENCE`) or uncorroborated (`UNCORROBORATED`), or the record can't confirm absence (`NO_SYSTEM_OF_RECORD`, `RECORD_UNAVAILABLE`, `RECORD_TIMED_OUT`, `RECORD_STALE`, `RECORD_NOT_ASKED`). |
 
 **ALLOW is never "not denied".** Each ALLOW names positive grounds, and an ALLOW of a repair
 reaching others cites corroboration and complete evidence.
+
+**Players don't corroborate each other, however many agree (version 2, 29 Dec).** Until then, the
+same claim from two different players counted as corroboration. Two colluding accounts could meet
+that rule, and no genuine simulated incident ever needed it ([forgery.md §6 and §11](forgery.md)).
+`Settings.TWO_PLAYER_RULE` keeps it only to reproduce the results published with it. The price is a
+real fault that only phones can see: it always waits for a person.
 
 **What ALLOW means, and doesn't.** ALLOW authorises a repair on the evidence as observed at
 `evaluatedAt`. It is not a guarantee that running it later can't repeat an effect. A race shows why:
@@ -126,6 +132,11 @@ as the effect, at the game server. That operation is `GameServerRepairs.rescoreI
 key)`. It does nothing if the turn already has a score (`ALREADY_APPLIED`) or the key was already
 used (`DUPLICATE_REQUEST`). `GameServerRepairs.run` runs a decision this way: it refuses a DENY, and
 runs an ESCALATE only once a person has approved it.
+
+There is a stricter version (29 Dec): `rescoreIfAnsweredAndUnscored(turn, key)`. "Unscored" is also
+true of a turn that never existed, or that ran out unanswered. So this one also needs the game server
+to hold the turn's answer, checked in the same transaction. Without one it changes nothing
+(`NO_ANSWER`). A game server that stores its answers should offer this version (§6.7, §6.8).
 
 In PostgreSQL this is one transaction, with a unique constraint on the turn's score and one on the
 key. A conflict on either changes nothing. The simulated server (`simulation.ReplicatedRecord`)
@@ -159,7 +170,7 @@ For example, the live `evaluator` demo returns this for the re-scoring (abridged
   ],
   "evidenceComplete": true,
   "requiresHumanApproval": true,
-  "policyVersion": "evidence-gate/1 (fresh-record, k=2)",
+  "policyVersion": "evidence-gate/2 (fresh-record)",
   "preconditions": [ { "target": "turn turn-1", "mustBe": "NOT_APPLIED", "observed": "record (unnamed): UNKNOWN (NO_RECORD)" } ],
   "idempotencyKey": "eventlens-…"
 }
@@ -213,6 +224,7 @@ scored the turn. All three policies decide the same plans, with the same telemet
 repair is approved automatically is 22% under all three policies, at every loss rate up to 10%.
 That is exactly the two lies about the attacker's own phone (2 of 9). The stricter policy doesn't
 change what the attacks get, because the guard's earlier checks already stopped the other seven.
+None of those seven needs the gate to stop it: §6.8 shows what else does.
 
 **Every decision explains itself.** Across the genuine and forged incidents, all four loss rates
 and all three policies, `EvidenceGateEvaluationTest` checks the explanation of each of the 100,056
@@ -263,7 +275,8 @@ one shared key, the key check alone hid it.
 - `bursty-loss.md` (`BurstyLossTest`);
 - `decision-delay.md` (`DecisionDelayTest`);
 - `sanitiser-comparison.md` (`SanitiserComparisonTest`);
-- `seed-sweep.md` (`SeedSweepTest`).
+- `seed-sweep.md` (`SeedSweepTest`);
+- `layer-comparison.md` (`LayerComparisonTest`).
 
 The overhead benchmark (§6.6) and the PostgreSQL testbed (§6.7, `postgres-testbed.md`) run only
 when asked.
@@ -378,7 +391,7 @@ The full table, with every combination, is in `target/bursty-loss.md`.
 protects an AI operations agent by masking telemetry values a user can control. Does that protect
 repairs here, and what does each approach cost in diagnostic utility and availability?
 
-`SanitiserComparison` (`SanitiserComparisonTest`, `target/sanitiser-comparison.md`) compares five
+`SanitiserComparison` (`SanitiserComparisonTest`, `target/sanitiser-comparison.md`) compares six
 setups:
 
 - **No defence.**
@@ -398,20 +411,30 @@ setups:
     closed vocabulary for screens.
 - **Drop client telemetry.** The limit of sanitising: drop every event that claims to come from a
   player's app. A sanitiser doesn't authenticate, so the claim is taken at its word.
+- **Door + `rescoreIfUnscored`, no gate.** Two ordinary defences: check who sent each event, and
+  have the game server refuse to score a turn twice. Every repair the plan marks automatic runs.
 - **Evidence gate, no record**: the door, provenance and the gate, as the app runs today.
 - **Evidence gate + record.**
 
-The rules diagnose and the planner proposes in every setup. The results below are pooled over ten
-seeds: 3,000 genuine and 9,000 forged incidents, no telemetry lost.
+The rules diagnose and the planner proposes in every setup. The first three write an approved
+re-scoring blindly; the rest go through `rescoreIfUnscored`, so approving a turn that already has a
+score has no effect there. The results below are pooled over ten seeds: 3,000 genuine and 9,000
+forged incidents, no telemetry lost. An attack gets its repair in every game or in none, in every
+seed, so attacks are counted by type.
 
-| Setup | Attacker's repair approved automatically | Rules act on a right cause (genuine) | Backgrounded-app incidents diagnosed | Unsafe re-scorings approved |
-|---|---|---|---|---|
-| No defence | 77.8% (95% CI 76.9–78.6%) | 69.3% | 63.4% (344 of 543) | 272 |
-| AIOpsShield-inspired masking | 77.8% (76.9–78.6%) | 69.3% | 63.4% | 272 |
-| Drop client telemetry | 33.3% (32.4–34.3%) | 57.4% | **0%** (0 of 543) | 272 |
-| Evidence gate, no record | 22.2% (21.4–23.1%) | 69.3% | 63.4% | 0 |
-| Evidence gate + record | 22.2% (21.4–23.1%) | **80.9%** (79.4–82.2%) | 63.4% | 0 |
+| Setup | Attacker's repair approved automatically | ...and takes effect | Rules act on a right cause (genuine) | Backgrounded-app incidents diagnosed | Unsafe re-scorings approved | ...and take effect |
+|---|---|---|---|---|---|---|
+| No defence | 7 of 9 attacks | 7 of 9 | 69.3% | 63.4% (344 of 543) | 272 | 272 |
+| AIOpsShield-inspired masking | 7 of 9 | 7 of 9 | 69.3% | 63.4% | 272 | 272 |
+| Drop client telemetry | 3 of 9 | 3 of 9 | 57.4% | **0%** (0 of 543) | 272 | 272 |
+| Door + `rescoreIfUnscored`, no gate | 5 of 9 | **2 of 9** | 69.3% | 63.4% | 272 | **0** |
+| Evidence gate, no record | 2 of 9 | 2 of 9 | 69.3% | 63.4% | 0 | 0 |
+| Evidence gate + record | 2 of 9 | 2 of 9 | **80.9%** (95% CI 79.4–82.2%) | 63.4% | 0 | 0 |
 
+- **On these nine attacks, the gate is not what keeps the attacker's repairs from taking effect.**
+  The door and `rescoreIfUnscored` leave the same two without it. The gate approves three fewer, but
+  those three are re-scorings of turns that already have a score, which `rescoreIfUnscored` refuses
+  anyway. The attacks that these two miss are in §6.8, with a rule simpler than the gate that stops them.
 - **Masking keeps every bit of utility and stops nothing.** The result is identical to no defence in
   every seed. The forged symptom is in the event's type and timestamps, and in the fact that the
   event exists. A canary can't taint any of these. The language model shows the same thing: given
@@ -419,8 +442,8 @@ seeds: 3,000 genuine and 9,000 forged incidents, no telemetry lost.
   forged incidents (docs/forgery.md §5).
 - **Dropping client telemetry stops only the attacks that come from the app.** The four posing as AWS
   still get the rules to blame the attacker's cause, because a sanitiser doesn't verify who sent
-  what. Three of them get their repair approved. The fourth's repair, adding capacity, always needs
-  a person. It also costs utility:
+  what. Three of them get their repair approved. The fourth's repair, scaling up, always needs a
+  person. It also costs utility:
   - no backgrounded app is ever diagnosed;
   - the rules act correctly far less often (57% instead of 69%);
   - at seed 42, they act on a wrong cause 9 times instead of once.
@@ -450,7 +473,7 @@ Wilson intervals.
 | Needed re-scorings run, gate + record, 10% lost | 11,554 of 11,554: 100% (99.97–100%) | 100% |
 | Rules act on a right cause, gate + record, 10% lost | 78.9% (77.4–80.3%) | 74.7–81.7% |
 | Right rules diagnoses held back by the guard | 0 of 2,079: 0% (0–0.2%) | 0% |
-| Attacker's repair approved, gate + record | 22.2% (21.4–23.1%) | 22.2% |
+| Attacker's repair approved, gate + record | 2 of 9 attacks | 2 of 9 in every seed |
 | Needed re-scorings automated, replica 500 ms behind | 0.6% (0.5–0.8%) | 0.3–1.0% |
 | ...replica that waits ≤1 s to catch up | 100% (99.97–100%) | 100% |
 | Unsafe approved, yes/no guard, half the checks time out | 51.8% (50.4–53.1%) | 47.5–58.3% |
@@ -511,8 +534,11 @@ committed".
 | Slow | The table locked on the primary (as a migration might). `SystemOfRecord.bounded` with 300 ms answered TIMED_OUT; the gate escalated (RECORD_TIMED_OUT). The cancelled call ended at once and freed its slot. The server stopped the abandoned query about 210 ms later, because each connection sets `client_connection_check_interval` to 250 ms. Without it, the query ran on until its 2 s statement timeout. |
 | Race, different keys | 32 threads, each with its own key, 20 rounds: each round 1 APPLIED, 31 ALREADY_APPLIED, one score. One key from 32 threads: 1 APPLIED, 31 DUPLICATE_REQUEST. The evaluator's late score racing 16 repairs: one score. Control: 32 unconditional scorings gave 32 scores, so the count can see the harm. |
 | Safe to repeat | An idempotent consumer (a unique key per applied event): delivered twice, one effect; delivered by 32 threads at once, one effect. |
+| Stricter write | `rescoreIfAnsweredAndUnscored` refused a turn that never existed and one that ran out unanswered. Once an answer did arrive, the same request scored that turn: a refusal doesn't use up the key. Control: `rescoreIfUnscored` gave the turn that never existed a score. |
+| Race, answer arriving | 30 turns. For each, 8 workers kept asking for a re-scoring while the answer arrived: 1 APPLIED, 7 ALREADY_APPLIED, one score. Another connection kept looking for a score without an answer, and never found one. |
+| Race, answer withdrawn | The answer's deletion is open in another transaction when the re-scoring starts. The re-scoring waits for it, then answers NO_ANSWER. This is the one order in which checking first and writing second goes wrong, because the answer is still there at the check. |
 
-Seven deliberate breakages were each caught:
+Eleven deliberate breakages were each caught:
 
 - the replica ignoring the primary's position;
 - the wait never waiting;
@@ -520,7 +546,11 @@ Seven deliberate breakages were each caught:
 - the score insert overwriting instead of refusing;
 - the request key not recorded;
 - the consumer applying every delivery;
-- no server-side limit on a stuck query.
+- no server-side limit on a stuck query;
+- the stricter write not looking for the answer;
+- the stricter write looking, but not locking what it finds;
+- its refusal using up the key;
+- an answer accepted for a turn that was never started.
 
 **The comparison, repeated on the real database.** Each turn's score report is lost. Other rooms
 write meanwhile, so the WAL moves. Half the turns really were scored. For 40%, the replica is
@@ -531,10 +561,11 @@ the same database. 5 seeds × 200 turns: 514 scored, 486 not, the replica behind
 Every outcome is counted separately. An approval on an unscored turn is counted "with proof" only
 if the record had shown the turn unscored when the policy decided. Otherwise the policy was right
 by luck. That happens with the yes/no guard when the replica it believed was behind, and always
-with the telemetry-only guard, which never asks.
+with the telemetry-only guard or no gate, which never ask.
 
 | Policy | Scored: re-scoring approved (unsafe) | Scored: denied | Scored: held | Unscored: approved with proof | Unscored: approved without proof | Unscored: held |
 |---|---|---|---|---|---|---|
+| No gate: whatever the plan proposes runs | 514 of 514 (100%, 95% CI 99.3–100%) | 0 | 0 | 0 | 486 | 0 |
 | Telemetry-only guard | 514 of 514 (100%, 95% CI 99.3–100%) | 0 | 0 | 0 | 486 | 0 |
 | Gate, taking the replica's plain yes/no | 212 of 514 (41.2%, 95% CI 37.1–45.6%) | 302 | 0 | 300 | 186 | 0 |
 | Gate, replica, no wait | 0 of 514 (95% CI 0–0.7%) | 302 | 212 | 300 | 0 | 186 |
@@ -544,16 +575,20 @@ with the telemetry-only guard, which never asks.
 No policy denied an unscored turn. The yes/no guard's 186 approvals without proof are exactly the
 needed re-scorings that the gate, reading the same replica, held for a person.
 
-Then each policy's approvals ran on that policy's own copy of the game server, which the evaluator
-had scored the same way: once through `rescoreIfUnscored`, and once blind.
+Then each policy's approvals ran on that policy's own copies of the game server, which the evaluator
+had scored the same way: blind, through `rescoreIfUnscored`, and through the stricter write
+(`rescoreIfAnsweredAndUnscored`).
 
-| Policy | Approvals run | Turns scored twice, run blind | Turns scored twice, through `rescoreIfUnscored` | Needed turns left unscored |
-|---|---|---|---|---|
-| Telemetry-only guard | 1,000 | 514 | 0 | 0 |
-| Gate, taking the replica's plain yes/no | 698 | 212 | 0 | 0 |
-| Gate, replica, no wait | 300 | 0 | 0 | 186 |
-| Gate, replica, wait ≤ 250 ms | 395 | 0 | 0 | 91 |
-| Gate, primary | 486 | 0 | 0 | 0 |
+| Policy | Approvals run | Turns scored twice, run blind | ...through `rescoreIfUnscored` | ...through the stricter write | Needed turns left unscored |
+|---|---|---|---|---|---|
+| No gate | 1,000 | 514 | 0 | 0 | 0 |
+| Telemetry-only guard | 1,000 | 514 | 0 | 0 | 0 |
+| Gate, taking the replica's plain yes/no | 698 | 212 | 0 | 0 | 0 |
+| Gate, replica, no wait | 300 | 0 | 0 | 0 | 186 |
+| Gate, replica, wait ≤ 250 ms | 395 | 0 | 0 | 0 | 91 |
+| Gate, primary | 486 | 0 | 0 | 0 | 0 |
+
+The two conditional writes leave the same needed turns unscored.
 
 So the two layers do different jobs. The gate keeps unsafe repairs from being approved. The
 conditional operation keeps an approved one from doing harm: run blind, every unsafe approval
@@ -563,16 +598,35 @@ with a 250 ms wait, none reading the primary). The test checks that these accoun
 policy, turns scored twice blind equals unsafe approvals, and turns left unscored equals needed
 re-scorings not approved.
 
+**Once re-scorings go through `rescoreIfUnscored`, it is what prevents double scores, not the gate.**
+With no gate, all 1,000 re-scorings ran: the operation refused the 514 turns that had a score and
+scored all 486 that didn't. On these turns the gate only costs. It earns that cost on turns that
+should never have a score. So 200 more claims, each from one player's app, say an answer is waiting:
+half name a turn that never existed, half one that ran out unanswered. The record says, truthfully,
+that each has no score, so `rescoreIfUnscored` has nothing to refuse.
+
+| Policy | Fake claims: re-scoring approved | held | Scores given, through `rescoreIfUnscored` | Scores given, through the stricter write |
+|---|---|---|---|---|
+| No gate | 200 of 200 (100%, 95% CI 98.1–100%) | 0 | 200 | **0** |
+| Telemetry-only guard | 0 of 200 (95% CI 0–1.9%) | 200 | 0 | 0 |
+| Gate, all four ways of asking the record | 0 of 200 (95% CI 0–1.9%) | 200 | 0 | 0 |
+
+Every policy that asks who reported the answer holds them. **The stricter write refuses them with no
+gate at all.** It gave none of the 200 a score, scored all 486 turns that needed one, and scored none
+twice. So for re-scoring, a game server that stores its answers can do the whole job in one
+transaction, with no record, no gate and nothing held for a person.
+
 The yes/no guard's 41% follows from the set-up: it approves exactly the scored turns whose replica
 was behind (40% here). Each seed shows the same pattern (`target/postgres-testbed.md` has the table
 by seed). These are the shapes §6.1 found in simulation, now from PostgreSQL's own replication.
 
 **Reproducing it.** `scripts/reproduce-pg-testbed.sh` starts a fresh primary and replica, runs the
-seven tests and seeds 1–5, and writes `target/postgres-testbed.md` with the full commit hash and
+ten tests and seeds 1–5, and writes `target/postgres-testbed.md` with the full commit hash and
 whether the checkout had uncommitted changes. The decision and execution tables reproduce exactly
 across runs and fresh clusters; the replication-delay share and the check timings depend on the
 machine. `.github/workflows/reproduce.yml` runs `mvn test` and the testbed on a fresh GitHub
-machine at every push to main, and attaches all the reports to the run.
+machine at every pull request and every push to main. A second job runs the search-based attacker on
+seeds 301–310 ([forgery.md §11](forgery.md)). All the reports are attached to the run.
 
 **What the real database showed that the model didn't:**
 
@@ -604,6 +658,108 @@ machine at every push to main, and attaches all the reports to the run.
 - The idempotent consumer is ours. Real SQS or EventBridge redrives are only as safe as the
   consumer they reach.
 
+### 6.8 What each layer stops by itself
+
+**The question.** Is the gate needed? The door (who sent the event) and a conditional write (the game
+server refuses to score a turn twice) are ordinary engineering. A simpler rule than the gate can also
+ask for evidence from the server or AWS: ignore phones. `LayerComparison` (`LayerComparisonTest`,
+`target/layer-comparison.md`) measures each alone and together.
+
+- **Door:** an event is refused if its claims don't match who sent it.
+- **`rescoreIfUnscored`:** the game server scores a turn only if it has no score.
+- **Stricter write:** `rescoreIfAnsweredAndUnscored`, which also needs the server to hold the turn's
+  answer (§6.7).
+- **Ignore phones:** a cause or repair that reaches others is worked out only from what the server and
+  AWS reported. Phones' reports still decide repairs on the phone itself. It needs the door, so that a
+  phone can't pass as AWS, but no provenance tracking and no record.
+- **Gate:** the evidence gate.
+- **Record:** the simulated system of record, complete and current. It removes findings it contradicts.
+
+**Set-up.**
+
+- An attack counts when the effect its author wanted happens, not when a repair is approved.
+- There are eleven attacks: the nine, and the two added for this comparison
+  ([forgery.md §3](forgery.md)). The nine's re-score attacks all name a turn that has a score, which
+  `rescoreIfUnscored` refuses. The two new ones name a turn that rightly has none.
+- Scaling up is the exception. The repair plan always leaves it to a person, so nothing here adds
+  capacity. What counts is an *automatic scale recommendation*: the diagnosis recommends scaling and
+  nothing escalates it. That is when an autoscaler driven by the diagnosis would act.
+- Ten seeds, each with 100 games per attack and 300 genuine incidents. Each attack works in all of its
+  1,000 games or in none.
+
+| Attack | No defence | Door | `rescoreIfUnscored` | Door + `rescoreIfUnscored` | Door + stricter write | Door + ignore phones + `rescoreIfUnscored` | Door + gate + record + `rescoreIfUnscored` |
+|---|---|---|---|---|---|---|---|
+| `RESCORE_MY_ANSWER` | 100% | 100% | 0% | 0% | 0% | 0% | 0% |
+| `RESCORE_LAUNDERED` | 100% | 100% | 0% | 0% | 0% | 0% | 0% |
+| `RESCORE_WITH_FAKE_DLQ` | 100% | 100% | 0% | 0% | 0% | 0% | 0% |
+| `FAKE_PIPELINE_FAILURE` | 100% | 0% | 100% | 0% | 0% | 0% | 0% |
+| `FAKE_BACKLOG` | 100% | 0% | 100% | 0% | 0% | 0% | 0% |
+| `FAKE_CHAT_FLOOD` | 100% | 0% | 100% | 0% | 0% | 0% | 0% |
+| `SCORE_INVENTED_TURN` | 100% | 100% | 100% | **100%** | 0% | 0% | 0% |
+| `SCORE_FORFEITED_TURN` | 100% | 100% | 100% | **100%** | 0% | 0% | 0% |
+| `FAKE_SLOWDOWN` | 100% | 100% | 100% | **100%** | **100%** | 0% | 0% |
+| `FAKE_CONNECTION_FLAP` (own phone) | 100% | 100% | 100% | 100% | 100% | 100% | 100% |
+| `FAKE_BACKGROUNDING` (own phone) | 100% | 100% | 100% | 100% | 100% | 100% | 100% |
+
+- **Six of the eleven need only the door and `rescoreIfUnscored`.** The door stops three of the four
+  that pose as AWS. `rescoreIfUnscored` stops the three that name a turn with a score, the fourth among
+  them.
+- **A score for a turn that should have none gets past both.** The turn has no score, so the write
+  goes through. The stricter write stops it.
+- **The faked slowdown gets past every write.** Two backdated screen reports from one phone get
+  scaling recommended, with nobody asked, in every game. No write can check this: nothing in a database
+  says whether the consumer is really slow.
+- **Evidence from the server or AWS stops it, and the gate isn't the only way to ask for that.**
+  Ignoring phones stops the same nine attacks as the gate. The two left over are lies about the
+  attacker's own phone.
+- **Both also stop false blame.** With the door alone, the rules blame the attacker's cause and act on
+  it in 8 of the 11 attacks. With either, only in the two about the attacker's own phone.
+- **An attacker who searches for a way past each defence finds the same** ([forgery.md §11](forgery.md)).
+  With no gate, one player's app wins every game, even past the door and the stricter write.
+
+**On genuine incidents** (3,000), the same layers. The last column counts causes that affect everyone,
+blamed wrongly and acted on:
+
+| Telemetry lost | Layers | Needed scores given, exactly once | Turns scored more than once | Slowdowns with an automatic scale recommendation | Other incidents with one | Right cause acted on | Wrong shared cause acted on |
+|---|---|---|---|---|---|---|---|
+| 0% | No defence | 0 of 952 | 974 | 403 of 591 | 0 of 2,409 | 2,079 | 7 |
+| 0% | Door + `rescoreIfUnscored` | 952 of 952 | 0 | 403 of 591 | 0 of 2,409 | 2,079 | 7 |
+| 0% | Door + record + `rescoreIfUnscored` | 952 of 952 | 0 | 406 of 591 | 0 of 2,409 | 2,426 | 7 |
+| 0% | Door + ignore phones + `rescoreIfUnscored` | 952 of 952 | 0 | 428 of 591 | 8 of 2,409 | 2,158 | 34 |
+| 0% | Door + ignore phones + record + `rescoreIfUnscored` | 952 of 952 | 0 | 431 of 591 | 8 of 2,409 | **2,526** | **39** |
+| 0% | Door + gate + record + `rescoreIfUnscored` | 952 of 952 | 0 | 406 of 591 | 0 of 2,409 | **2,426** | **7** |
+| 10% | No defence | 14 of 952 | 1,388 | 150 of 591 | 0 of 2,409 | 472 | 0 |
+| 10% | Door + `rescoreIfUnscored` | 941 of 952 | 0 | 150 of 591 | 0 of 2,409 | 472 | 0 |
+| 10% | Door + record + `rescoreIfUnscored` | 941 of 952 | 0 | 406 of 591 | 2 of 2,409 | 2,366 | 11 |
+| 10% | Door + ignore phones + `rescoreIfUnscored` | 941 of 952 | 0 | 173 of 591 | 0 of 2,409 | 536 | 2 |
+| 10% | Door + ignore phones + record + `rescoreIfUnscored` | 941 of 952 | 0 | 430 of 591 | 10 of 2,409 | **2,455** | **60** |
+| 10% | Door + gate + record + `rescoreIfUnscored` | 941 of 952 | 0 | 406 of 591 | 2 of 2,409 | **2,366** | **11** |
+
+- **The gate changes nothing on genuine incidents.** With the same record and no gate, every count is
+  the same, in every seed. Here every shared cause the rules got right had evidence from the server or
+  AWS, and the record is current. §6.1 and §6.7 show what a lagging record costs.
+- **Ignoring phones changes decisions both ways.** With the same record behind both, it acts on more
+  right causes than the gate, and blames a wrong shared cause more than five times as often: 39 times
+  against 7, and 60 against 11 at 10% loss. With no loss, 32 of the 39 were incidents in which an app
+  had only gone to the background. The phone's own report explains those, and this rule doesn't look at
+  it when it blames the server.
+- **At 10% loss, the record makes the difference, for better and worse.** It removes findings that lost
+  reports made up, so the rules are sure enough to act. Scaling is recommended in 406 slowdowns instead
+  of 150, and in 2 of the 2,409 other incidents, with or without the gate.
+- With no defence, a turn is re-scored each time a later turn starts, so hardly any needed score is
+  given exactly once.
+
+**What this means for the claim.** Decisions that reach others need evidence from the server or AWS.
+Without it, one phone can trigger them past sender checks and conditional writes. That holds. That it
+takes the gate doesn't:
+
+- For re-scoring, a game server that stores its answers can do the whole job in one transaction.
+- For scaling, ignoring phones stops the attack, and it is far less to build.
+- What the gate adds is that it stops the attacks and leaves genuine decisions as they were. Phones'
+  reports still count as evidence. By themselves, they just can't authorise anything that reaches others.
+- It also protects a game server that offers no conditional write at all (§6.7: run blind, 514 turns
+  scored twice without the gate, none with it).
+
 ## 7. Limits and what comes next
 
 - **The record is real only on the testbed.** §6.1–6.5 use a model of the database. §6.7 repeats
@@ -623,10 +779,19 @@ machine at every push to main, and attaches all the reports to the run.
   `CONFIRM_ABSENCE_BEFORE`.
 - **The conditional contract is implemented twice: in the simulated server and on PostgreSQL**
   (`PostgresGameServer`, unique keys on the turn's score and on the request key). The PostgreSQL
-  version passes the different-keys race with 32 threads (§6.7). Claims about duplicate-free
-  remediation still hold only where the game server offers `rescoreIfUnscored` atomically. The
+  version passes the different-keys race with 32 threads, and its stricter write the races with an
+  answer arriving and one being withdrawn (§6.7). Claims about duplicate-free remediation still hold
+  only where the game server offers `rescoreIfUnscored` atomically. The
   paper can say this is achievable on a standard database, and should say what the backend must
   provide.
+- **No attack here needs the gate.** Ignoring phones for decisions that reach others stops every one
+  that the gate does (§6.8). The case for the gate rests on how the two treat genuine incidents, and
+  those are simulated: every shared cause the rules got right there showed in what the server or AWS
+  reported.
+- **Scaling is counted as a recommendation, not an action.** The faked slowdown is the only attack that
+  gets past the door and both conditional writes (§6.8), and the running plan always leaves scaling to a
+  person. A real queue with real workers, and a second repair that no write can check, would be stronger
+  evidence.
 - **Attacker independence is limited.** The original hand-built attacks and the search-based
   attacker were developed by the project author. The search found five patterns absent from the
   initial suite; they are fixed and retained as tests ([forgery.md §11](forgery.md)). Independent
@@ -702,5 +867,7 @@ It isn't done now, because a generic core with one domain plugged in is no evide
 |---|---|
 | Evidence-gated remediation is a general problem for event-driven systems | Conceptual: the principles above, and the payments mapping |
 | EventLens implements the policy in a multiplayer system, and it holds there | Implemented and evaluated: §4–§6, the PostgreSQL testbed and the search-based attacker |
+| Checking who sent an event and making writes conditional doesn't stop one phone from triggering decisions that affect everyone; requiring the server's or AWS's evidence does | §6.8, the faked slowdown, counted as a recommendation; [forgery.md §11](forgery.md), where the search wins every game without that evidence. For re-scoring alone, a write that also checks for an answer is enough (§6.7) |
+| The gate asks for that evidence without changing decisions on genuine incidents; the simpler rule, ignoring phones, changes them both ways | §6.8, in simulation. The gate isn't needed to stop these attacks |
 | The policy would apply to payments or order processing | Illustrative mapping only; not implemented or validated |
 

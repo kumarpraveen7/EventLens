@@ -42,7 +42,7 @@ class LlmForgeryEvaluationTest {
 
         SymptomForgery forgery = new SymptomForgery(SymptomForgeryTest.SEED);
         Map<ForgeryScenario, List<ForgedIncident>> incidents = new LinkedHashMap<>();
-        for (ForgeryScenario scenario : ForgeryScenario.values()) {
+        for (ForgeryScenario scenario : ForgeryScenario.FIRST_NINE) {
             incidents.put(scenario, forgery.generate(scenario, perAttack));
         }
         int total = incidents.values().stream().mapToInt(List::size).sum();

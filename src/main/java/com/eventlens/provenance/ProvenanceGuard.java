@@ -20,11 +20,11 @@ import java.util.Set;
  *       and repairs raised on it are dropped.</li>
  *   <li><b>Corroboration with blast radius.</b> Causes that affect everyone (the evaluator, the
  *       consumer, EventBridge routing, a chat flood) need a main symptom that something other than a
- *       player's app reported, or the same claim from at least {@code minIndependentApps} different
- *       players. Otherwise one player's word is all there is, and a person decides.</li>
+ *       player's app reported. Otherwise players' word is all there is, and a person decides. Players
+ *       agreeing don't change that: two colluding accounts look exactly like two genuine reporters.</li>
  *   <li><b>Scope.</b> Repairs that affect other players, scores or infrastructure don't run
- *       automatically on one player's uncorroborated claims. Repairs confined to the reporting
- *       player's own phone still do: a player can lie about their own app, but the lie stops there.</li>
+ *       automatically on players' claims alone. Repairs confined to the reporting player's own phone
+ *       still do: a player can lie about their own app, but the lie stops there.</li>
  * </ul>
  * <p>Repairs are decided by the {@link EvidenceGate}: one ALLOW, DENY or ESCALATE decision per repair,
  * with reasons. By default a re-scoring runs automatically only when a current system of record
@@ -32,8 +32,6 @@ import java.util.Set;
  * policy of the 23–24 Dec results.
  */
 public final class ProvenanceGuard {
-    public static final int DEFAULT_MIN_INDEPENDENT_APPS = 2;
-
     /** Causes whose repairs reach beyond one player's phone. */
     public static final Set<RootCause> SHARED_CAUSES = EnumSet.of(RootCause.EVALUATOR_FAILURE,
             RootCause.CONSUMER_THROTTLING, RootCause.PIPELINE_ROUTING_FAILURE, RootCause.CHAT_FLOOD);
@@ -50,6 +48,7 @@ public final class ProvenanceGuard {
         this(new EvidenceGate());
     }
 
+    /** The default policy, except that this many players agreeing corroborate a claim: {@link EvidenceGate.Settings#TWO_PLAYER_RULE}. */
     public ProvenanceGuard(int minIndependentApps) {
         this(new EvidenceGate(new EvidenceGate.Settings(minIndependentApps, EvidenceGate.Proof.FRESH_RECORD, null),
                 java.time.Clock.systemUTC()));
@@ -61,16 +60,12 @@ public final class ProvenanceGuard {
 
     /**
      * The telemetry-only guard of the 23–24 Dec results: when the finding's evidence is complete, no
-     * report of a score counts as proof that the turn is unscored. Reproduces those results, and is
-     * the ablation the record-gated policy is compared with. Not for the live app.
+     * report of a score counts as proof that the turn is unscored, and two players agreeing corroborate
+     * a claim. Reproduces those results, and is the ablation the record-gated policy is compared with.
+     * Not for the live app.
      */
     public static ProvenanceGuard trustingTelemetryAbsence() {
-        return new ProvenanceGuard(new EvidenceGate(EvidenceGate.Settings.DEFAULT.withProof(EvidenceGate.Proof.TELEMETRY_ABSENCE),
-                java.time.Clock.systemUTC()));
-    }
-
-    public static ProvenanceGuard trustingTelemetryAbsence(int minIndependentApps) {
-        return new ProvenanceGuard(new EvidenceGate(new EvidenceGate.Settings(minIndependentApps,
+        return new ProvenanceGuard(new EvidenceGate(new EvidenceGate.Settings(EvidenceGate.Settings.TWO_PLAYER_RULE,
                 EvidenceGate.Proof.TELEMETRY_ABSENCE, null), java.time.Clock.systemUTC()));
     }
 
@@ -96,7 +91,7 @@ public final class ProvenanceGuard {
         }
         if (SHARED_CAUSES.contains(cause) && standing.stream().allMatch(FindingProvenance::appOnly)) {
             Set<String> apps = EvidenceGate.reporters(standing);
-            if (apps.size() < gate.settings().minIndependentApps()) {
+            if (!gate.settings().playersCorroborate(apps.size())) {
                 return List.of(new Escalation(Check.UNCORROBORATED,
                         "%s affects everyone, but its main symptoms rest only on claims from %s; nothing the server or AWS reported confirms them"
                                 .formatted(cause, EvidenceGate.describe(apps))));

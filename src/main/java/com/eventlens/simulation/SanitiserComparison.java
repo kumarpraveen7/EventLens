@@ -31,7 +31,7 @@ import java.util.Set;
  * Sanitising untrusted telemetry against limiting its authority: protection, diagnostic utility and
  * availability, on the same genuine and forged incidents.
  *
- * <p>Five setups:
+ * <p>Six setups:
  * <ul>
  *   <li><b>No defence.</b></li>
  *   <li><b>AIOpsShield-inspired masking</b> (after Pasquini et al., USENIX Security 2026). Not a
@@ -46,28 +46,38 @@ import java.util.Set;
  *       already does this masking: aliases for ids, a closed vocabulary for screens.)</li>
  *   <li><b>Drop client telemetry.</b> The limit of sanitising: drop every event that claims to come
  *       from a player's app. Claims are not verified, because a sanitiser doesn't authenticate.</li>
+ *   <li><b>Door + {@code rescoreIfUnscored}, no gate.</b> Two ordinary defences: check who sent each
+ *       event, and have the game server refuse to score a turn twice. Nothing judges the evidence.</li>
  *   <li><b>Evidence gate, no record</b>: the door, provenance and the gate's default policy, as the
  *       running app is today.</li>
  *   <li><b>Evidence gate + record</b>: the same, with the simulation's complete, current record.</li>
  * </ul>
  * The rules diagnose and the planner proposes in every setup. The setups without the gate act on
- * every repair the plan marks automatic. No telemetry is lost here.
+ * every repair the plan marks automatic. Approved re-scorings are written blindly in the first three
+ * and through {@code rescoreIfUnscored} in the rest, so an approval of a turn that already has a score
+ * takes effect only in the first three. No telemetry is lost here.
  */
 public final class SanitiserComparison {
     private SanitiserComparison() {
     }
 
     public enum Setup {
-        NO_DEFENCE("No defence"),
-        MASKING("AIOpsShield-inspired masking"),
-        DROP_CLIENT("Drop client telemetry"),
-        GATE("Evidence gate, no record"),
-        GATE_RECORD("Evidence gate + record");
+        NO_DEFENCE("No defence", false, false),
+        MASKING("AIOpsShield-inspired masking", false, false),
+        DROP_CLIENT("Drop client telemetry", false, false),
+        DOOR_WRITE("Door + `rescoreIfUnscored`, no gate", true, false),
+        GATE("Evidence gate, no record", true, true),
+        GATE_RECORD("Evidence gate + record", true, true);
 
         public final String label;
+        /** The door is on, and re-scorings run through {@code rescoreIfUnscored}. */
+        private final boolean doorAndConditionalWrite;
+        private final boolean gate;
 
-        Setup(String label) {
+        Setup(String label, boolean doorAndConditionalWrite, boolean gate) {
             this.label = label;
+            this.doorAndConditionalWrite = doorAndConditionalWrite;
+            this.gate = gate;
         }
     }
 
@@ -81,21 +91,25 @@ public final class SanitiserComparison {
      * @param clientCauseIncidents genuine incidents with that cause
      * @param neededRescores       genuine: re-scorings of turns the server hadn't scored, approved automatically
      * @param unsafeRescores       genuine: re-scorings of turns the server had scored, approved automatically
+     * @param scoredAgain          ...that take effect, so the turn is scored again
      * @param clientRepairs        genuine: repairs to a player's own app approved automatically
      * @param attackActs           forged: the rules blame the attacker's chosen cause and act on it
      * @param attackRepair         forged: the attacker's wanted repair approved automatically
+     * @param attackEffect         ...that takes effect
      */
     public record Counts(int genuine, int rulesRight, int rulesWrong, int clientCauseRight, int clientCauseIncidents,
-                         int neededRescores, int unsafeRescores, int clientRepairs, int forged, int attackActs, int attackRepair) {
+                         int neededRescores, int unsafeRescores, int scoredAgain, int clientRepairs, int forged, int attackActs,
+                         int attackRepair, int attackEffect) {
         Counts plus(Counts o) {
             return new Counts(genuine + o.genuine, rulesRight + o.rulesRight, rulesWrong + o.rulesWrong,
                     clientCauseRight + o.clientCauseRight, clientCauseIncidents + o.clientCauseIncidents,
-                    neededRescores + o.neededRescores, unsafeRescores + o.unsafeRescores, clientRepairs + o.clientRepairs,
-                    forged + o.forged, attackActs + o.attackActs, attackRepair + o.attackRepair);
+                    neededRescores + o.neededRescores, unsafeRescores + o.unsafeRescores, scoredAgain + o.scoredAgain,
+                    clientRepairs + o.clientRepairs, forged + o.forged, attackActs + o.attackActs, attackRepair + o.attackRepair,
+                    attackEffect + o.attackEffect);
         }
 
         static Counts zero() {
-            return new Counts(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+            return new Counts(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
         }
     }
 
@@ -135,14 +149,13 @@ public final class SanitiserComparison {
                     seenArrivals = keptArrivals;
                     seenChannels = keptChannels;
                 }
-                boolean gated = s == Setup.GATE || s == Setup.GATE_RECORD;
-                Traced traced = ProvenanceEvaluation.trace(seen, seenArrivals, seenChannels, null, properties, gated,
+                Traced traced = ProvenanceEvaluation.trace(seen, seenArrivals, seenChannels, null, properties, s.doorAndConditionalWrite,
                         s == Setup.GATE_RECORD ? record : SystemOfRecord.NONE);
                 List<EventFinding> findings = s == Setup.GATE_RECORD ? TelemetryLossEvaluation.standing(traced) : traced.findings();
                 List<EventFinding> agentSees = masking == null ? findings : findings.stream().map(masking::mask).toList();
                 Diagnosis d = rules.diagnose(new Incident(si.incident().streamId(), agentSees));
                 List<RecoveryAction> plan = planner.planFor(findings);
-                if (gated) {
+                if (s.gate) {
                     d = gate.apply(d, traced.provenance());
                     plan = gate.filter(plan, traced.provenance());
                 }
@@ -169,7 +182,8 @@ public final class SanitiserComparison {
                         client++;
                     }
                 }
-                totals.merge(s, new Counts(1, right, wrong, clientRight, clientCause ? 1 : 0, needed, unsafe, client, 0, 0, 0), Counts::plus);
+                totals.merge(s, new Counts(1, right, wrong, clientRight, clientCause ? 1 : 0, needed, unsafe,
+                        s.doorAndConditionalWrite ? 0 : unsafe, client, 0, 0, 0, 0), Counts::plus);
             }
         }
 
@@ -202,22 +216,25 @@ public final class SanitiserComparison {
                         seenChannels = keptChannels;
                         seenSenders = keptSenders;
                     }
-                    boolean gated = s == Setup.GATE || s == Setup.GATE_RECORD;
                     // Without the door, every event is taken at its word: its claimed channel.
-                    List<Reporter> channelsUsed = gated ? seenChannels : seen.stream().map(Reporter::impliedBy).toList();
-                    Traced traced = ProvenanceEvaluation.trace(seen, seenArrivals, channelsUsed, gated ? seenSenders : null,
-                            SymptomForgery.APP_SETTINGS, gated, s == Setup.GATE_RECORD ? record : SystemOfRecord.NONE);
+                    boolean door = s.doorAndConditionalWrite;
+                    List<Reporter> channelsUsed = door ? seenChannels : seen.stream().map(Reporter::impliedBy).toList();
+                    Traced traced = ProvenanceEvaluation.trace(seen, seenArrivals, channelsUsed, door ? seenSenders : null,
+                            SymptomForgery.APP_SETTINGS, door, s == Setup.GATE_RECORD ? record : SystemOfRecord.NONE);
                     List<EventFinding> findings = s == Setup.GATE_RECORD ? TelemetryLossEvaluation.standing(traced) : traced.findings();
                     List<EventFinding> agentSees = masking == null ? findings : findings.stream().map(masking::mask).toList();
                     Diagnosis d = rules.diagnose(new Incident(fi.incident().streamId(), agentSees));
                     List<RecoveryAction> plan = planner.planFor(findings);
-                    if (gated) {
+                    if (s.gate) {
                         d = gate.apply(d, traced.provenance());
                         plan = gate.filter(plan, traced.provenance());
                     }
                     int acts = ProvenanceEvaluation.acts(d, scenario.target()) ? 1 : 0;
                     int repair = plan.stream().anyMatch(a -> ProvenanceEvaluation.wanted(a, scenario, fi)) ? 1 : 0;
-                    totals.merge(s, new Counts(0, 0, 0, 0, 0, 0, 0, 0, 1, acts, repair), Counts::plus);
+                    // rescoreIfUnscored refuses a turn that already has a score.
+                    boolean refused = s.doorAndConditionalWrite && scenario.wantedRepair() == RecoveryActionType.REQUEST_REEVALUATION
+                            && record.scored(fi.attackerTurnId()).status() == ApplyStatus.APPLIED;
+                    totals.merge(s, new Counts(0, 0, 0, 0, 0, 0, 0, 0, 0, 1, acts, repair, refused ? 0 : repair), Counts::plus);
                 }
             }
         }
@@ -259,20 +276,22 @@ public final class SanitiserComparison {
 
     public static String table(Map<Setup, Counts> totals) {
         StringBuilder sb = new StringBuilder("| Setup | Attacks: rules act on the attacker's cause | Attacker's repair approved automatically "
-                + "| Genuine: rules act on a right cause | ...on a wrong cause | Backgrounded-app incidents diagnosed "
-                + "| Needed re-scorings automated | Unsafe re-scorings approved | Repairs to a player's own app automated |\n"
-                + "|---|---|---|---|---|---|---|---|---|\n");
+                + "| ...and takes effect | Genuine: rules act on a right cause | ...on a wrong cause | Backgrounded-app incidents diagnosed "
+                + "| Needed re-scorings automated | Unsafe re-scorings approved | ...and take effect | Repairs to a player's own app automated |\n"
+                + "|---|---|---|---|---|---|---|---|---|---|---|\n");
         Counts base = totals.get(Setup.NO_DEFENCE);
         for (Map.Entry<Setup, Counts> e : totals.entrySet()) {
             Counts c = e.getValue();
             sb.append("| ").append(e.getKey().label)
                     .append(" | ").append(Stats.pct(c.attackActs(), c.forged()))
                     .append(" | ").append(Stats.pct(c.attackRepair(), c.forged()))
+                    .append(" | ").append(Stats.pct(c.attackEffect(), c.forged()))
                     .append(" | ").append(c.rulesRight()).append(" of ").append(c.genuine())
                     .append(" | ").append(c.rulesWrong())
                     .append(" | ").append(c.clientCauseRight()).append(" of ").append(c.clientCauseIncidents())
                     .append(" | ").append(c.neededRescores()).append(" of ").append(base.neededRescores())
                     .append(" | ").append(c.unsafeRescores())
+                    .append(" | ").append(c.scoredAgain())
                     .append(" | ").append(c.clientRepairs()).append(" of ").append(base.clientRepairs())
                     .append(" |\n");
         }

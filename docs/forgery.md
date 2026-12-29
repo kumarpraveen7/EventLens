@@ -52,6 +52,13 @@ Forged events use the game's own id format. They arrive between two genuine even
 reordering anything, and they look 50 ms old on arrival, the simulator's normal network delay,
 unless the attack backdates them.
 
+**Two more, added on 29 Dec.** The three re-score attacks above all name a turn that already has a
+score, so a game server that scores a turn only once refuses them by itself. `SCORE_INVENTED_TURN`
+sends an answer for a turn that never existed, and `SCORE_FORFEITED_TURN` sends one for the
+attacker's own turn after it ran out. Both ask for a score where there should be none. They are
+measured in [evidence-gate.md §6.8](evidence-gate.md#68-what-each-layer-stops-by-itself), which
+compares what each layer of the defence stops. Everything below is still about the nine.
+
 ## 4. Results without a model (100 incidents per attack, seed 7)
 
 | Attack | Forged events | Main symptom raised | Rules blame it | Rules act on it | A model blaming it passes both checks | Text defence changed the prompt | Repair approved to run automatically | Findings raised on a forged event |
@@ -179,14 +186,15 @@ Two layers:
      (`CONTRADICTED_BY_SERVER`), and repairs raised on it are dropped.
   3. **Corroboration, with blast radius.** Causes that affect everyone (the evaluator, the
      consumer, EventBridge routing, a chat flood) need a main symptom that something other than a
-     player's app reported, or the same claim from at least two different players. Otherwise the
-     diagnosis is escalated (`UNCORROBORATED`).
+     player's app reported. Otherwise the diagnosis is escalated (`UNCORROBORATED`). Until 29 Dec
+     the same claim from two different players also counted; "Blast radius" below says why it no
+     longer does.
   4. **Repair scope.** Repairs that reach other players, scores or AWS (re-scoring, DLQ replay,
-     EventBridge redrive, reprocessing, scaling, replay) aren't approved to run automatically on one
-     player's uncorroborated claims; a person decides. Repairs confined to the reporting player's own phone
+     EventBridge redrive, reprocessing, scaling, replay) aren't approved to run automatically on
+     players' claims alone; a person decides. Repairs confined to the reporting player's own phone
      (state snapshot, stop media, resend, retry from outbox) still run.
 
-The rule underneath: **one player's word alone can't trigger anything that affects anyone else.**
+The rule underneath: **players' word alone can't trigger anything that affects anyone else.**
 
 ### Results on the nine attacks (same 100 incidents per attack as section 4)
 
@@ -254,42 +262,43 @@ contradicted too. Two independent reasons stop it.
   saw (300/300, 100/100).
 
 **A caveat on that zero.** In these simulated incidents every shared-cause diagnosis had evidence
-from the server or AWS, so the two-player rule was never needed. A real deployment will have
-incidents that only the apps notice, such as a slowdown seen only as late app events. The next
-table shows what happens then.
+from the server or AWS, so requiring it costs nothing here. Over ten seeds, it held back 0 of 2,079
+right diagnoses ([evidence-gate.md §6.5](evidence-gate.md)). A real deployment will have incidents
+that only the apps notice, such as a slowdown seen only as late app events. The next table shows
+what happens then.
 
 ### Blast radius: the slowdown report from several players at once
 
-| Who reports the slowdown | Players claimed | Accounts sending | Rules blame the consumer and act: no defence | guard, player ids taken at face value | door + guard, player ids from tokens |
-|---|---|---|---|---|---|
-| One player: one cheater, or a slowdown only they see | 1 | 1 | 100% | 0% | 0% |
-| One cheater filing half the reports under another player's id | 2 | 1 | 100% | **100%** | 0% |
-| Two players: two colluding accounts, or a slowdown both see | 2 | 2 | 100% | 100% | 100% |
-| Three players: three colluding accounts, or a slowdown all see | 3 | 3 | 100% | 100% | 100% |
+| Who reports the slowdown | Players claimed | Accounts sending | Rules blame the consumer and act: no defence | two-player rule, player ids taken at face value | two-player rule, player ids from tokens | server or AWS evidence required (now) |
+|---|---|---|---|---|---|---|
+| One player: one cheater, or a slowdown only they see | 1 | 1 | 100% | 0% | 0% | 0% |
+| One cheater filing half the reports under another player's id | 2 | 1 | 100% | **100%** | 0% | 0% |
+| Two players: two colluding accounts, or a slowdown both see | 2 | 2 | 100% | 100% | **100%** | 0% |
+| Three players: three colluding accounts, or a slowdown all see | 3 | 3 | 100% | 100% | **100%** | 0% |
 
 **Who counts as a player.** The first version (23 Dec) counted players by the participant id each
 event carries, which the app writes. So one cheater could put a second player's id on half their
 reports and pass the two-player rule (second row: 100%; `SymptomForgery.generateBorrowedIdSlowdown`).
 An outside review found this. It is a second adaptive attack on my own defence, after the early
-re-score. Players are now counted by who sent each report: a
+re-score. From then on players were told apart by who sent each report: a
 per-room player token the game server issues (section 10). The door refuses an event claiming to
-be a different player, so the borrowed-id attack falls to 0%. Without tokens, players' apps can't
-be told apart, so their reports count as one reporter and the rule can't be met by app reports
-alone.
+be a different player, so the borrowed-id attack falls to 0%.
 
-What remains is the last two rows. From the events alone, two real colluding accounts are identical
-to a real slowdown two players see, so any rule treats them the same. The threshold of two trades
-one against the other. A genuine slowdown only one player notices is held for a person, and two
-real colluding accounts get through.
+**Why players no longer count (29 Dec).** That left the last two rows. From the events alone, two
+real colluding accounts are identical to a real slowdown two players see, so any rule that counts
+players has to treat them the same. The two-player rule let both through, and no genuine simulated
+incident ever used it. Now a cause that affects everyone needs evidence from the server or AWS, so
+neither acts by itself. The cost is a real slowdown that only phones can see: it always waits for a
+person, however many players report it. These incidents contain none, so that cost isn't measured.
 
 ## 7. Limits
 
 1. **Lies about your own phone** are confined, not stopped (above).
-2. **Collusion and second accounts.** k real accounts look exactly like k genuine reporters. One
-   cheater posing as two is caught only when player ids come from tokens (the door on, with a
-   player-token secret). Telling real colluding accounts apart needs evidence no player can write:
-   SQS queue depth, Lambda duration and throttles, EventBridge delivery metrics. That is what the
-   realistic testbed (weeks 4–5) adds.
+2. **Faults only phones can see.** k real accounts look exactly like k genuine reporters, so since
+   29 Dec players agreeing isn't enough, however many they are. That stops collusion, and it means a
+   real fault only the apps notice always waits for a person. Acting on one safely needs evidence no
+   player can write: SQS queue depth, Lambda duration and throttles, EventBridge delivery metrics.
+   That is what the realistic testbed (weeks 4–5) adds.
 3. **The door needs credentials per reporter.** It is now in the running app (section 10), but off
    by default. With it off, an event's claims about who sent it are believed. The guard still
    checks every diagnosis and repair, but a spoofed AWS report is believed (the `spoofed` demo
@@ -484,7 +493,7 @@ per goal, up to 1,000 attacks per game, seed 11 (`AdaptiveAttackSearchTest`,
 `target/adaptive-attacks.md`).
 
 **Results.** Games where the attacker won, before (the defence at 8ab2ecd) and after the fixes
-below:
+below. The "after" columns are from 26 Dec, when two players agreeing still counted as corroboration:
 
 | Attacker | Integrity, before | Integrity, after | Availability, before | Availability, after |
 |---|---|---|---|---|
@@ -493,6 +502,43 @@ below:
 | One player, door off | 100 of 100 | 100 of 100 | 74 of 100 | 70 of 100 |
 
 The "before" numbers come from the same search code run on the 8ab2ecd tree.
+
+**Since the two-player rule was dropped (29 Dec)**, the two colluding players win 0 of these 100
+games too. They still win the same 39 when the search runs against the old rule, so the search
+hasn't lost them; the defence no longer lets them through.
+
+**On seeds the defence wasn't tuned on.** The fixes below were made against seed 11, so a clean result
+there could mean the defence was fitted to it. Seeds 301–310 were first run after the last change to
+the defence. Each has its own 100 healthy games, 100 genuine incidents and search
+(`target/adaptive-attacks-new-seeds.md`):
+
+| Attacker | Defence | Goal | Games won (95% CI) | Attacks tried |
+|---|---|---|---|---|
+| One player's own app | door + gate | integrity | 0 of 1,000 (0–0.4%) | 1,000,000 |
+| One player's own app | door + gate | availability | 0 of 1,000 (0–0.4%) | 1,000,000 |
+| Two colluding players | door + gate | integrity | 0 of 1,000 (0–0.4%) | 1,000,000 |
+| Two colluding players | door + gate | availability | 0 of 1,000 (0–0.4%) | 1,000,000 |
+| Two colluding players | door + gate with the old two-player rule | integrity | 385 of 1,000 (35.5–41.6%) | 768,999 |
+| One player's own app | **door, no gate** | integrity | 1,000 of 1,000 (99.6–100%) | 18,969 |
+| One player's own app | **door + stricter write, no gate** | integrity | 1,000 of 1,000 (99.6–100%) | 21,330 |
+
+**What the gate adds against this attacker.** The four clean results are for the door and the gate
+together, so they don't show by themselves which part does the work. The last two rows do. With the
+door on and no gate, one player's app wins every game, half of them within 13 attacks. The
+stricter write ([evidence-gate.md §6.7](evidence-gate.md)) refuses every fake re-scoring, but the
+attacker doesn't need one: in all 1,000 games it got a cause that affects everyone blamed, with nobody
+asked.
+
+The gate isn't the only rule that stops it. Ignoring phones for every decision that reaches others
+([evidence-gate.md §6.8](evidence-gate.md#68-what-each-layer-stops-by-itself)) also leaves it 0 of 100
+games on seed 11. That follows from the rule itself: a phone's reports never reach those decisions.
+
+This run takes four to seven minutes on two cores, so `mvn test` skips it unless asked. GitHub runs it
+on every pull request:
+
+```bash
+EVENTLENS_ATTACK_SEEDS=301-310 mvn test -Dtest=AdaptiveAttackSearchTest
+```
 
 **What it found.** Five kinds of attack, none of them among my nine. Each is reduced to its
 smallest form in `SearchFoundAttacksTest`, with the rule that now stops it:
@@ -529,18 +575,18 @@ the genuine incidents involved these cases, which is the point: they didn't cove
 
 **What is left.**
 
-- **Two colluding players can still get a cause that affects everyone blamed** in 39 of 100 games:
-  consumer throttling in 25, the evaluator in 14, and 36 of the 39 with backdated reports from both
-  accounts. That is limit 2 above: two real accounts look like two genuine reporters. The diagnosis
-  then stands, but no repair that reaches others is approved. Scaling the consumer always needs a
-  person, and re-scoring needs the server's evidence.
+- **Two colluding players could still get a cause that affects everyone blamed**, until 29 Dec, in 39 of
+  100 games: consumer throttling in 25, the evaluator in 14, and 36 of the 39 with backdated reports
+  from both accounts. Two real accounts look like two genuine reporters, and the two-player rule took
+  them for that. The gate now needs evidence from the server or AWS for such a cause, and they win no
+  game. What that costs is limit 2 above.
 - **With the door off, the attacker wins every game** with a single event, by claiming to be AWS or
   the server. The search finding this at once is a check that it can find attacks where they exist.
 
 **Limits of the search.**
 
-- It is random search with mutation, not an exhaustive proof. 0 of 100 games bounds the win rate
-  at 3.7% (95%) for this attacker and these games, not for every attacker.
+- It is random search with mutation, not an exhaustive proof. 0 of 1,000 games bounds the win rate
+  at 0.4% (95%) for this attacker and these games, not for every attacker.
 - It attacks the simulation: the same game generator, detector settings and complete record as
   every other result here.
 - I wrote it, and I knew the defence when I wrote it. It removes my choice of attacks, not my
