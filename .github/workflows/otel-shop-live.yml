@@ -1,0 +1,92 @@
+# Live queue runs: adding workers is really carried out. Manual only; the full set is
+# ~160 cases, so run a small trial first to set the fault strength.
+name: otel-shop-live
+
+on:
+  workflow_dispatch:
+    inputs:
+      policies: { description: "space list", default: "never at_once wait60 gate" }
+      cases:    { description: "d30 d60 d120 persist", default: "d30 d60 d120 persist" }
+      loads:    { description: "quiet busy", default: "quiet busy" }
+      runs:     { description: "runs per case", default: "5" }
+      strength: { description: "kafkaQueueProblems value", default: "20" }
+
+permissions:
+  contents: read
+
+concurrency:
+  group: otel-shop-live-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      triples: ${{ steps.m.outputs.triples }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Unit tests
+        working-directory: experiments/otel-shop-live
+        run: python3 -m unittest discover -s tests
+      - id: m
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          pol = "${{ github.event.inputs.policies }}".split()
+          cas = "${{ github.event.inputs.cases }}".split()
+          lod = "${{ github.event.inputs.loads }}".split()
+          t = [{"policy": p, "case": c, "load": l} for c in cas for l in lod for p in pol]
+          print("triples=" + json.dumps(t))
+          PY
+
+  run:
+    needs: setup
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        t: ${{ fromJSON(needs.setup.outputs.triples) }}
+    defaults: { run: { working-directory: experiments/otel-shop-live } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -q playwright==1.66.1 && playwright install --with-deps chromium > /dev/null
+      - name: Runs for this case
+        env:
+          POLICY: ${{ matrix.t.policy }}
+          CASE: ${{ matrix.t.case }}
+          LOAD: ${{ matrix.t.load }}
+          STRENGTH: ${{ github.event.inputs.strength }}
+          RUNS: ${{ github.event.inputs.runs }}
+        run: for r in $(seq 1 "$RUNS"); do RUN=$r bash scripts/run_live.sh; done
+      - run: python3 measure.py one
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-${{ matrix.t.policy }}-${{ matrix.t.case }}-${{ matrix.t.load }}
+          path: experiments/otel-shop-live/recordings/
+
+  combine:
+    needs: run
+    if: always() && needs.run.result != 'cancelled'
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: experiments/otel-shop-live } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: actions/download-artifact@v4
+        with: { path: experiments/otel-shop-live/results }
+      - run: |
+          # each artifact holds a recordings/ dir; measure.py combine walks results/**/recordings
+          for d in results/live-*; do mkdir -p "$d/recordings" && mv "$d"/*/ "$d/recordings/" 2>/dev/null || true; done
+          python3 measure.py combine
+          { echo '## Live queue costs'; echo; cat results/costs.md; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with: { name: all-live, path: "experiments/otel-shop-live/results/*.*" }

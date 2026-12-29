@@ -1,0 +1,50 @@
+# Compose overlay for the live experiment, where adding workers is really carried out.
+#
+# Added to the demo's chain after experiments/otel-shop/overlays/compose.otel-shop.yaml
+# (which brings the recorder and the patched proxy). It changes two things and nothing else:
+#
+#   1. the broker auto-creates topics with four partitions, so more than one consumer in a
+#      group can share the work (with one partition, extra workers sit idle);
+#   2. it defines `fraud-worker`, extra fraud-detection consumers that join the same group.
+#      None run at the start; the "add workers" repair starts three of them.
+#
+# The demo's own files are untouched. Remove this overlay and the demo is as shipped.
+
+services:
+  kafka:
+    environment:
+      - KAFKA_NUM_PARTITIONS=4
+
+  # Extra workers for the fraud-detection group. Same image and settings as the demo's
+  # fraud-detection, no fixed container name, so several copies can run at once. Started
+  # only when a rule adds workers:  docker compose up -d --no-deps fraud-worker
+  fraud-worker:
+    image: ${IMAGE_NAME}:${DEMO_VERSION}-fraud-detection
+    profiles: ["scaled"]          # not started by a plain `up`; the repair starts it
+    deploy:
+      replicas: ${FRAUD_WORKERS:-3}
+      resources:
+        limits:
+          memory: 300M
+    environment:
+      - FLAGD_HOST
+      - FLAGD_PORT
+      - KAFKA_ADDR
+      - KAFKA_TOPIC
+      - KAFKA_SECURITY_PROTOCOL
+      - KAFKA_SASL_MECHANISM
+      - KAFKA_SASL_USERNAME
+      - KAFKA_SASL_PASSWORD
+      - OTEL_EXPORTER_OTLP_ENDPOINT
+      - OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE
+      - OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION
+      - OTEL_RESOURCE_ATTRIBUTES=${OTEL_RESOURCE_ATTRIBUTES},service.criticality=low
+      - OTEL_SERVICE_NAME=fraud-detection
+      - _JAVA_OPTIONS
+    depends_on:
+      kafka:
+        condition: service_healthy
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options: { max-size: "5m", max-file: "2" }
