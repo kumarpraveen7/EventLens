@@ -38,8 +38,9 @@ The record returns `APPLIED`, `NOT_APPLIED` or `UNKNOWN`. A `NOT_APPLIED` answer
 watermark covers the relevant committed history. A stale replica, timeout, unavailable record or
 missing watermark produces `UNKNOWN`, not proof of absence.
 
-An approved repair carries preconditions and an idempotency key. Re-scoring must use the atomic
-`rescoreIfUnscored(turn, key)` operation; an earlier `ALLOW` is not a guarantee that the operation
+An approved repair carries preconditions and an idempotency key. Re-scoring must use an atomic
+operation: `rescoreIfUnscored(turn, key)`, or the stricter `rescoreIfAnsweredAndUnscored(turn, key)`
+where the game server stores its answers. An earlier `ALLOW` is not a guarantee that the operation
 remains safe indefinitely.
 
 **Current integration boundary:** the running app has no system of record connected, so it
@@ -56,13 +57,15 @@ research documents. These are headline results, not claims of production perform
   524 unsafe re-scorings; the evidence gate approved none. Without an authoritative record, needed
   re-scorings were held for a person; with the simulated record, they were automated.
 - **What the gate adds to simpler defences (ten seeds):** checking who sent each event and refusing
-  to score a turn twice already leave an attacker only 2 of the 9 original repairs, the same two as
-  with the gate. Both reach only the attacker's own phone. The gate is needed for what those checks
-  can't see. If adding capacity were automatic, two backdated screen reports from one phone would
-  trigger it in all 1,000 games without the gate and in none with it, and genuine slowdowns would
-  get it as often (406 of 591 with the gate, 403 without). This part is modelled: the running plan
-  leaves capacity to a person. For re-scoring alone, a stricter conditional write does as well as
-  the gate ([§6.8](docs/evidence-gate.md#68-what-each-layer-stops-by-itself)).
+  to score a turn twice already leave an attacker only 2 of the 9 original repairs, both on the
+  attacker's own phone. They miss a faked slowdown: two backdated screen reports from one phone get
+  scaling recommended, with nobody asked, in all 1,000 games. Requiring evidence from the server or
+  AWS stops it. The gate is one way to require that. Ignoring phones for every decision that reaches
+  others is a simpler one, and it stops the same attacks. They differ on 3,000 genuine incidents, with
+  the same record behind both: the gate leaves every count as it was, while ignoring phones acts on
+  more right causes (2,526 against 2,426) and on more wrong ones that affect everyone (39 against 7).
+  Scaling is counted as a recommendation, because the app leaves it to a person
+  ([§6.8](docs/evidence-gate.md#68-what-each-layer-stops-by-itself)).
 - **Against an AIOpsShield-inspired masking baseline (ten seeds):** masking stopped none of the nine
   attacks. With the simulated record, the rules acted on a right cause in 80.9% of genuine incidents,
   against 69.3% with masking. Backgrounded-app diagnosis was equal (63.4%). This is an inspired
@@ -71,13 +74,16 @@ research documents. These are headline results, not claims of production perform
   514 re-scorings of turns already scored; a plain yes/no replica guard approved 212. The
   watermark-aware gate approved none. Run through `rescoreIfUnscored`, none of these approvals scored
   a turn twice, with or without the gate. What that operation can't refuse is a score for a turn that
-  should have none: without the gate all 200 such claims got one, and with it none did. The testbed
-  also checks concurrent execution and duplicate delivery.
+  should have none: without the gate all 200 such claims got one, and with it none did. A stricter
+  write, which also looks for the turn's answer in the same transaction, refused all 200 without the
+  gate and still gave every needed score. The testbed also checks concurrent execution and duplicate
+  delivery.
 - **Search-based attacker:** up to 100,000 attempts per setting found five attack patterns absent
-  from the initial hand-built suite. Those patterns were fixed and retained as tests. With the
-  provenance door on, neither one player's app nor two colluding players then won any of 1,000
-  healthy games or 1,000 genuine incidents, on ten seeds that played no part in the fixes
-  (95% CI 0–0.4%).
+  from the initial hand-built suite. Those patterns were fixed and retained as tests. With both the
+  provenance door and the `evidence-gate/2` policy on, neither one player's app nor two colluding
+  players then won any of 1,000 healthy games or 1,000 genuine incidents, on ten seeds that played no
+  part in the fixes (95% CI 0–0.4%). With the door on and no gate, one player's app won all 1,000
+  healthy games.
 
 Full results are in [docs/forgery.md](docs/forgery.md) and
 [docs/evidence-gate.md](docs/evidence-gate.md).
@@ -112,8 +118,9 @@ Reproduce the PostgreSQL primary/replica tests with:
 ```
 
 See [docs/usage.md](docs/usage.md) for API examples, demo scenarios and event lifecycle details.
-The GitHub Actions workflow runs the test suite and PostgreSQL reproduction on a fresh Java 21 /
-PostgreSQL 16 runner and attaches commit-specific reports.
+The GitHub Actions workflow runs the test suite, the PostgreSQL reproduction and the search-based
+attacker (seeds 301–310) on fresh Java 21 / PostgreSQL 16 runners, for every pull request and every
+push to `main`, and attaches commit-specific reports.
 
 ## Scope and limitations
 
@@ -127,6 +134,8 @@ PostgreSQL 16 runner and attaches commit-specific reports.
   PostgreSQL driver is a test dependency only.
 - A fault that only players' apps report, however many of them, always waits for a person. The
   simulated incidents contain none, so how often that would matter is not measured.
+- Every attack that the gate stops is also stopped by a simpler rule, ignoring phones for decisions
+  that reach others. What the gate adds to that rule is measured only on simulated genuine incidents.
 - The search-based attacker result assumes the provenance door is on, so that each event is tied to
   the channel and player that sent it. The door is opt-in. With it off, the attacker won all 100
   healthy games ([forgery.md §11](docs/forgery.md)).

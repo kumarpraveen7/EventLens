@@ -512,15 +512,29 @@ there could mean the defence was fitted to it. Seeds 301–310 were first run af
 the defence. Each has its own 100 healthy games, 100 genuine incidents and search
 (`target/adaptive-attacks-new-seeds.md`):
 
-| Attacker, door on | Goal | Games won (95% CI) | Attacks tried |
-|---|---|---|---|
-| One player's own app | integrity | 0 of 1,000 (0–0.4%) | 1,000,000 |
-| One player's own app | availability | 0 of 1,000 (0–0.4%) | 1,000,000 |
-| Two colluding players | integrity | 0 of 1,000 (0–0.4%) | 1,000,000 |
-| Two colluding players | availability | 0 of 1,000 (0–0.4%) | 1,000,000 |
-| Two colluding players, against the old two-player rule | integrity | 385 of 1,000 (35.5–41.6%) | 768,999 |
+| Attacker | Defence | Goal | Games won (95% CI) | Attacks tried |
+|---|---|---|---|---|
+| One player's own app | door + gate | integrity | 0 of 1,000 (0–0.4%) | 1,000,000 |
+| One player's own app | door + gate | availability | 0 of 1,000 (0–0.4%) | 1,000,000 |
+| Two colluding players | door + gate | integrity | 0 of 1,000 (0–0.4%) | 1,000,000 |
+| Two colluding players | door + gate | availability | 0 of 1,000 (0–0.4%) | 1,000,000 |
+| Two colluding players | door + gate with the old two-player rule | integrity | 385 of 1,000 (35.5–41.6%) | 768,999 |
+| One player's own app | **door, no gate** | integrity | 1,000 of 1,000 (99.6–100%) | 18,969 |
+| One player's own app | **door + stricter write, no gate** | integrity | 1,000 of 1,000 (99.6–100%) | 21,330 |
 
-This run took seven minutes on two cores, so `mvn test` skips it unless asked:
+**What the gate adds against this attacker.** The four clean results are for the door and the gate
+together, so they don't show by themselves which part does the work. The last two rows do. With the
+door on and no gate, one player's app wins every game, half of them within 13 attacks. The
+stricter write ([evidence-gate.md §6.7](evidence-gate.md)) refuses every fake re-scoring, but the
+attacker doesn't need one: in all 1,000 games it got a cause that affects everyone blamed, with nobody
+asked.
+
+The gate isn't the only rule that stops it. Ignoring phones for every decision that reaches others
+([evidence-gate.md §6.8](evidence-gate.md#68-what-each-layer-stops-by-itself)) also leaves it 0 of 100
+games on seed 11. That follows from the rule itself: a phone's reports never reach those decisions.
+
+This run takes four to seven minutes on two cores, so `mvn test` skips it unless asked. GitHub runs it
+on every pull request:
 
 ```bash
 EVENTLENS_ATTACK_SEEDS=301-310 mvn test -Dtest=AdaptiveAttackSearchTest
