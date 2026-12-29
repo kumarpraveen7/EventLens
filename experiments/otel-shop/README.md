@@ -31,7 +31,8 @@ judge the same recording. A recording that doesn't show what its case is meant t
 marked "not valid" and left out of the counts.
 
 - [PREDICTIONS.md](PREDICTIONS.md): what we expected, written first
-- `reports/`: every decision and the facts behind it, once measured
+- [RESULTS.md](RESULTS.md): what happened in ten runs
+- `reports/`: every decision and the facts behind it
 
 ## Run it
 
