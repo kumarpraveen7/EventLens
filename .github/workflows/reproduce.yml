@@ -1,16 +1,22 @@
 # Reproduces every report on a fresh GitHub machine, including the PostgreSQL testbed
-# (docs/evidence-gate.md §6.7), so the numbers don't rest on the author's machine.
-# The reports are attached to the run, named after the commit they came from.
+# (docs/evidence-gate.md §6.7) and the search-based attacker on seeds the defence wasn't tuned on
+# (docs/forgery.md §11), so the numbers don't rest on the author's machine. Runs on every pull
+# request and every push to main. The reports are attached to the run, named after the commit they
+# came from: on a pull request that is the branch's own commit, not GitHub's temporary merge of it.
 name: Reproduce the results
 
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
     inputs:
       seeds:
         description: "Testbed seeds, e.g. 1-5"
         default: "1-5"
+
+env:
+  COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
 
 jobs:
   reproduce:
@@ -18,6 +24,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.COMMIT }}
 
       - uses: actions/setup-java@v4
         with:
@@ -47,7 +55,37 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: reports-${{ github.sha }}
+          name: reports-${{ env.COMMIT }}
           path: |
             target/*.md
             target/*.csv
+
+  attacker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.COMMIT }}
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: The search-based attacker on seeds 301-310
+        env:
+          EVENTLENS_ATTACK_SEEDS: 301-310
+        run: mvn -B test -Dtest='AdaptiveAttackSearchTest#theDefenceHoldsOnSeedsItWasNotTunedOn'
+
+      - name: Summary
+        if: always()
+        run: |
+          if [ -f target/adaptive-attacks-new-seeds.md ]; then cat target/adaptive-attacks-new-seeds.md >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: attacker-${{ env.COMMIT }}
+          path: target/adaptive-attacks-new-seeds.md
