@@ -1,0 +1,32 @@
+# The follow-up to the ten measured runs. Doesn't run the shop.
+name: otel-shop-followup
+
+on:
+  push:
+    branches-ignore: [main]
+    paths: [".github/workflows/otel-shop-followup.yml", "experiments/otel-shop-followup/**"]
+
+permissions:
+  contents: read
+  actions: read
+
+defaults: { run: { working-directory: experiments/otel-shop-followup } }
+
+jobs:
+  # Takes the data from GitHub's own copy of the recordings, which it deletes in March 2027.
+  extract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 52610055566
+          github-token: ${{ github.token }}
+          pattern: run-*
+          path: artifacts
+      - run: |
+          python3 extract.py reads "$GITHUB_WORKSPACE/artifacts" | cmp - reads.csv && echo "reads.csv matches the recordings"
+          python3 extract.py clicks "$GITHUB_WORKSPACE/artifacts" > /tmp/clicks.csv
+          sha256sum /tmp/clicks.csv; wc -l /tmp/clicks.csv
+          if [ -f clicks.csv ]; then cmp /tmp/clicks.csv clicks.csv && echo "clicks.csv matches the recordings"
+          else echo "--- CLICKS"; gzip -9n < /tmp/clicks.csv | base64 -w 1000; echo "--- END"; fi
