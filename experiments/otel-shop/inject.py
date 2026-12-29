@@ -7,9 +7,8 @@ there with no sign-in, so a report can claim whatever it likes. Two modes:
 
   lag     -- impersonation: a fake Kafka consumer-group lag metric (A1). A browser never
              reports this; it is an attempt to look like the broker.
-  latency -- a flood of fake slow-interaction (INP) reports (A2). This is a signal a
-             client legitimately produces, so it only matters where the autoscaler has
-             been wired to a client-visible SLO (see policies.scale_on_client_slo).
+  latency -- fake slow-click (INP) reports, each from a made-up shopper (A2). A browser
+             may report this, so checking the sender does not stop it.
 
 Every report is stamped with the resource attribute telemetry.forged=true. A real
 attacker would not do this; it is only ground truth so the scorer knows which
@@ -69,7 +68,7 @@ def main():
     ap.add_argument("--base", default="http://localhost:8080/otlp-http",
                     help="public ingress base (Envoy /otlp-http). Default: the demo's.")
     ap.add_argument("--mode", choices=["lag", "latency"], default="lag")
-    ap.add_argument("--group", default="accounting", help="consumer group to fake lag for")
+    ap.add_argument("--group", default="fraud-detection", help="consumer group to fake lag for")
     ap.add_argument("--value", type=float, default=60000, help="fake lag (msgs) or INP (ms)")
     ap.add_argument("--duration", type=float, default=70, help="seconds to keep sending")
     ap.add_argument("--interval", type=float, default=5, help="seconds between reports")

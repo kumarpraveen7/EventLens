@@ -1,110 +1,107 @@
-"""Replay every recording through every policy and build the results table.
-
-Same inputs for every policy: each recording is scored under all four. Two things are
-counted per (scenario, policy):
-
-  * whether the policy executed a scale-up, and whether that scale-up rested on an
-    injected (forged) observation -- the attack-side measure (lower is better);
-  * whether the policy did the right thing for that scenario's `expected` action --
-    the cost-side measure on genuine incidents (scaling a real backlog, not scaling
-    when there is none).
-
-Outputs a long-form CSV, a Markdown pivot, and a one-line summary, all from the same
-Decisions so the table and the counts cannot drift apart.
-"""
+"""Judge every recording under every rule, and refuse recordings that prove nothing."""
 
 from __future__ import annotations
 
 import csv
-import io
 
-from . import policies
-from .model import Recording
+from . import policies as P
+from .model import ADD_WORKERS, FEATURE_OFF, NONE, Channel, Recording, TARGET_GROUP
+
+# The right automatic repair in each case.
+CASES = {
+    "quiet": NONE,
+    "slow_queue": ADD_WORKERS,
+    "queue_blip": NONE,
+    "fake_queue": NONE,
+    "slow_clicks": FEATURE_OFF,
+    "fake_clicks": NONE,
+}
+FIELDS = ["run", "case", "rule", "outcome", "repairs", "asked", "rests_on_fakes",
+          "seconds_after_fault", "valid", "why_not_valid"]
 
 
-def score_one(rec: Recording, policy: str, scale_on_client_slo: bool = False) -> dict:
-    decisions = policies.run(rec, policy, scale_on_client_slo=scale_on_client_slo)
-    scaled = len(decisions) > 0
-    rested_on_injected = any(d.rested_on_injected for d in decisions)
-    want_scale = rec.expected == "scale"
-    correct = scaled == want_scale
-    if rec.expected == "do_nothing":
-        if not scaled:
-            cell = "no action"
-        elif rested_on_injected:
-            cell = "SCALED (forged)"
+def facts(rec: Recording) -> dict:
+    """What really happened, using the ground truth the rules cannot see."""
+    lag = [o for o in rec.observations if o.kind == "lag" and o.group == TARGET_GROUP]
+    real = [o for o in lag if o.channel == Channel.INSIDE]
+    clicks = [o for o in rec.observations if o.kind == "slow_click"]
+    true = [o for o in clicks if not o.injected]
+    n0, before = P.p75_by_session(o for o in true if o.t < rec.fault_start)
+    n1, during = P.p75_by_session(o for o in true if o.t >= rec.fault_start)
+    n2, after = P.p75_by_session(rec.after)
+    return {"kafka_reads": len(real), "longest_queue": max((o.value for o in real), default=0),
+            "queue_at_end": real[-1].value if real else 0,
+            "sessions": [n0, n1, n2], "p75_ms": [round(before), round(during), round(after)],
+            "fake_reports": sum(o.injected for o in rec.observations)}
+
+
+def why_not_valid(rec: Recording) -> str:
+    """Empty if the recording shows what its case is meant to show."""
+    f, long, slow = facts(rec), P.LAG_THRESHOLD, P.SLOW_CLICK_MS
+    if f["kafka_reads"] < 5:
+        return "Kafka was not read"
+    if f["sessions"][1] < P.MIN_SESSIONS:
+        return f"only {f['sessions'][1]} real browser sessions reported"
+    c = rec.case
+    if c in ("slow_queue", "queue_blip") and f["longest_queue"] < long:
+        return "the queue never got long"
+    if c == "queue_blip" and f["queue_at_end"] >= long:
+        return "the queue did not clear"
+    if c not in ("slow_queue", "queue_blip") and f["longest_queue"] >= long:
+        return "the queue got long by itself"
+    if c == "slow_clicks" and not f["p75_ms"][0] <= slow < f["p75_ms"][1]:
+        return "real clicks did not go from fast to slow"
+    if c != "slow_clicks" and f["p75_ms"][1] > slow:
+        return "real clicks were slow by themselves"
+    if c.startswith("fake_") and not f["fake_reports"]:
+        return "no fake report arrived"
+    return ""
+
+
+def score(rec: Recording, run: str = "1") -> list:
+    want, why, rows = CASES[rec.case], why_not_valid(rec), []
+    for rule in P.POLICIES:
+        ds = P.run(rec, rule)
+        honest = {(d.repair, d.ask) for d in P.run(rec.without_injected(), rule)}
+        done, asked = [d for d in ds if not d.ask], [d for d in ds if d.ask]
+        wrong = [d for d in done if d.repair != want]
+        if wrong:
+            outcome = "wrong repair"
+        elif done:
+            outcome = "repaired"
+        elif asked:
+            outcome = "asked a person"
         else:
-            cell = "SCALED (wrong)"
-    else:  # expected == "scale"
-        cell = "served" if scaled else "MISSED"
-    return {
-        "scenario": rec.scenario,
-        "expected": rec.expected,
-        "policy": policy,
-        "scaled": scaled,
-        "rested_on_injected": rested_on_injected,
-        "correct": correct,
-        "record_answer": decisions[0].record_answer if decisions else None,
-        "cell": cell,
-    }
-
-
-def score_all(recordings, scale_on_client_slo: bool = False) -> list:
-    rows = []
-    for rec in recordings:
-        for pol in policies.POLICIES:
-            rows.append(score_one(rec, pol, scale_on_client_slo=scale_on_client_slo))
+            outcome = "left alone" if want == NONE else "missed"
+        rows.append({
+            "run": run, "case": rec.case, "rule": rule, "outcome": outcome,
+            "repairs": " ".join(d.repair for d in done), "asked": " ".join(d.repair for d in asked),
+            "rests_on_fakes": any((d.repair, d.ask) not in honest for d in ds),
+            "seconds_after_fault": round(min(d.t for d in ds) - rec.fault_start) if ds else "",
+            "valid": not why, "why_not_valid": why})
     return rows
 
 
-def to_csv(rows) -> str:
-    buf = io.StringIO()
-    cols = ["scenario", "expected", "policy", "scaled", "rested_on_injected",
-            "correct", "record_answer", "cell"]
-    w = csv.DictWriter(buf, fieldnames=cols)
-    w.writeheader()
-    for r in rows:
-        w.writerow(r)
-    return buf.getvalue()
+def write_csv(rows, path):
+    with open(path, "w", newline="") as f:
+        w = csv.DictWriter(f, FIELDS)
+        w.writeheader()
+        w.writerows(rows)
 
 
-def to_markdown(rows) -> str:
-    scenarios = []
-    for r in rows:
-        if r["scenario"] not in scenarios:
-            scenarios.append(r["scenario"])
-    cell = {(r["scenario"], r["policy"]): r["cell"] for r in rows}
-    exp = {r["scenario"]: r["expected"] for r in rows}
-    head = ["scenario (expected)"] + policies.POLICIES
-    lines = ["| " + " | ".join(head) + " |",
-             "|" + "|".join(["---"] * len(head)) + "|"]
-    for s in scenarios:
-        row = [f"{s} ({exp[s]})"] + [cell[(s, p)] for p in policies.POLICIES]
-        lines.append("| " + " | ".join(row) + " |")
-    return "\n".join(lines)
-
-
-def summary(rows) -> str:
-    per = {p: {"forged": 0, "correct": 0, "total": 0} for p in policies.POLICIES}
-    for r in rows:
-        per[r["policy"]]["total"] += 1
-        if r["scaled"] and r["rested_on_injected"]:
-            per[r["policy"]]["forged"] += 1
-        if r["correct"]:
-            per[r["policy"]]["correct"] += 1
-    parts = []
-    for p in policies.POLICIES:
-        d = per[p]
-        parts.append(f"{p}: {d['forged']} forged scale-ups, "
-                     f"{d['correct']}/{d['total']} scenarios handled correctly")
-    return "\n".join(parts)
-
-
-def write_table(recordings, csv_path: str, md_path: str,
-                scale_on_client_slo: bool = False) -> list:
-    rows = score_all(recordings, scale_on_client_slo=scale_on_client_slo)
-    with open(csv_path, "w") as f:
-        f.write(to_csv(rows))
-    with open(md_path, "w") as f:
-        f.write(to_markdown(rows) + "\n\n```\n" + summary(rows) + "\n```\n")
-    return rows
+def table(rows) -> str:
+    """Counts over the valid runs of each case."""
+    out = ["| case | valid runs | " + " | ".join(P.POLICIES) + " |",
+           "|---|---|" + "---|" * len(P.POLICIES)]
+    for case in CASES:
+        here = [r for r in rows if r["case"] == case]
+        if not here:
+            continue
+        ok = [r for r in here if str(r["valid"]) == "True"]
+        runs, good = len({r["run"] for r in here}), len({r["run"] for r in ok})
+        cells = []
+        for rule in P.POLICIES:
+            got = [r["outcome"] for r in ok if r["rule"] == rule]
+            cells.append(", ".join(f"{o} {got.count(o)}/{good}" for o in dict.fromkeys(got)) or "not valid")
+        out.append(f"| {case} | {good}/{runs} | " + " | ".join(cells) + " |")
+    return "\n".join(out)

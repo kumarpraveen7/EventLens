@@ -30,6 +30,8 @@ def main():
     flags = body.get("flags", body)
     if flag not in flags:
         sys.exit(f"flag {flag!r} not found; have: {sorted(flags)[:12]}...")
+    if variant.isdigit():                       # a value the demo has no name for
+        flags[flag]["variants"][variant] = int(variant)
     if variant not in flags[flag].get("variants", {}):
         sys.exit(f"variant {variant!r} not in {flag}; have: {list(flags[flag]['variants'])}")
     flags[flag]["defaultVariant"] = variant

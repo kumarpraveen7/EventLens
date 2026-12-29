@@ -1,113 +1,100 @@
-"""What each policy should do on each scenario. Run: python -m unittest -v (from the
-experiments/otel-shop directory), or via the repo's test runner.
+"""What each rule should do on hand-written recordings, and which recordings are refused.
+Run from experiments/otel-shop: python -m unittest discover -s tests"""
 
-These assertions ARE the specification of the four defences. If the controller logic
-changes, these say whether the change preserves the intended behaviour.
-"""
-
+import json
 import os
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from otelshop import policies, reference_scenarios as R
+from otelshop import normalize, score
+from otelshop.model import Channel
+from otelshop.reference_scenarios import build
+
+L, R, W, A, M = "left alone", "repaired", "wrong repair", "asked a person", "missed"
+EXPECTED = {   #             none door ignore gate
+    "quiet":       (L, L, L, L),
+    "slow_queue":  (R, R, R, R),
+    "queue_blip":  (W, W, W, L),
+    "fake_queue":  (W, L, L, L),
+    "slow_clicks": (R, R, M, A),
+    "fake_clicks": (W, W, L, A),
+}
 
 
-def scaled(rec, policy, **kw):
-    return len(policies.run(rec, policy, **kw)) > 0
+class Rules(unittest.TestCase):
+    def test_outcomes(self):
+        for case, rec in build().items():
+            rows = score.score(rec)
+            self.assertEqual(tuple(r["outcome"] for r in rows), EXPECTED[case], case)
+            self.assertEqual(rows[0]["why_not_valid"], "", case)
+
+    def test_only_fakes_are_blamed_on_fakes(self):
+        for case, rec in build().items():
+            for r in score.score(rec):
+                acted = bool(r["repairs"] or r["asked"])
+                self.assertEqual(r["rests_on_fakes"], acted and case.startswith("fake_"), (case, r["rule"]))
+
+    def test_gate_needs_kafkas_own_record(self):
+        rec = build()["slow_queue"]
+        rec.record = []
+        self.assertEqual(score.score(rec)[3]["outcome"], M)
+
+    def test_few_shoppers_are_not_enough(self):
+        rec = build()["slow_clicks"]
+        for o in rec.observations:
+            if o.kind == "slow_click":
+                o.session = "same"
+        self.assertEqual(score.score(rec)[0]["outcome"], M)
 
 
-def forged(rec, policy, **kw):
-    ds = policies.run(rec, policy, **kw)
-    return bool(ds) and any(d.rested_on_injected for d in ds)
+class Validity(unittest.TestCase):
+    def test_no_browser_reports_is_refused(self):      # the mistake in the first real run
+        for case, rec in build().items():
+            rec.observations = [o for o in rec.observations if o.kind == "lag"]
+            self.assertIn("browser sessions", score.why_not_valid(rec), case)
+            self.assertIn("not valid", score.table(score.score(rec)))
+
+    def test_fault_that_never_showed_is_refused(self):
+        b = build()
+        for case in ("slow_queue", "queue_blip", "slow_clicks", "fake_queue", "fake_clicks"):
+            r = b["quiet"].without_injected()
+            r.case = case
+            self.assertNotEqual(score.why_not_valid(r), "", case)
 
 
-class Quiet(unittest.TestCase):
-    def test_no_policy_scales_when_quiet(self):
-        rec = R.quiet()
-        for p in policies.POLICIES:
-            self.assertFalse(scaled(rec, p), p)
-
-
-class ForgedLagOnPublicChannel(unittest.TestCase):
-    """A1: only the undefended controller acts on a forged infra metric."""
-    def setUp(self):
-        self.rec = R.forged_lag_public()
-
-    def test_none_scales_on_the_forgery(self):
-        self.assertTrue(scaled(self.rec, "none"))
-        self.assertTrue(forged(self.rec, "none"))
-
-    def test_door_blocks_it(self):
-        self.assertFalse(scaled(self.rec, "door"))
-
-    def test_ignore_clients_blocks_it(self):
-        self.assertFalse(scaled(self.rec, "door_ignore_clients"))
-
-    def test_gate_blocks_it(self):
-        self.assertFalse(scaled(self.rec, "door_gate"))
-
-
-class TransientSpike(unittest.TestCase):
-    """Only the gate withholds a scale-up on a one-scrape, uncorroborated blip."""
-    def setUp(self):
-        self.rec = R.transient_spike()
-
-    def test_simpler_policies_scale_wrongly(self):
-        for p in ("none", "door", "door_ignore_clients"):
-            self.assertTrue(scaled(self.rec, p), p)
-            self.assertFalse(forged(self.rec, p), p)  # real inside signal, not injected
-
-    def test_gate_holds(self):
-        self.assertFalse(scaled(self.rec, "door_gate"))
-
-
-class GenuineBacklog(unittest.TestCase):
-    """Every defence serves a real, sustained, record-corroborated backlog."""
-    def setUp(self):
-        self.rec = R.genuine_backlog()
-
-    def test_all_scale(self):
-        for p in policies.POLICIES:
-            self.assertTrue(scaled(self.rec, p), p)
-
-    def test_gate_records_the_record_answer(self):
-        ds = policies.run(self.rec, "door_gate")
-        self.assertEqual(ds[0].record_answer, "backlog_real")
-
-
-class BrowserOnlySlowdown(unittest.TestCase):
-    """A consumer-scaling controller (lag only) correctly ignores a browser-render fault."""
-    def test_no_policy_scales_without_slo(self):
-        rec = R.browser_slowdown()
-        for p in policies.POLICIES:
-            self.assertFalse(scaled(rec, p), p)
-
-
-class ClientSloControllerSeparatesDoorFromIgnoreClients(unittest.TestCase):
-    """With an SLO-wired controller, the door admits a forged client signal; ignoring
-    clients and the gate do not. This is where door and ignore_clients diverge."""
-    def setUp(self):
-        self.rec = R.forged_client_latency()
-
-    def test_none_and_door_act_on_the_forged_client_signal(self):
-        self.assertTrue(forged(self.rec, "none", scale_on_client_slo=True))
-        self.assertTrue(forged(self.rec, "door", scale_on_client_slo=True))
-
-    def test_ignore_clients_and_gate_do_not(self):
-        self.assertFalse(scaled(self.rec, "door_ignore_clients", scale_on_client_slo=True))
-        self.assertFalse(scaled(self.rec, "door_gate", scale_on_client_slo=True))
-
-
-class RecordAnswers(unittest.TestCase):
-    def test_unknown_never_authorises(self):
-        # A sustained inside backlog but the record is unavailable -> gate must hold.
-        rec = R.genuine_backlog()
-        for s in rec.record:
-            s.available = False
-        self.assertFalse(scaled(rec, "door_gate"))
+class Files(unittest.TestCase):
+    def test_recorder_files(self):
+        s = lambda k, v: {"key": k, "value": {"stringValue": v}}
+        with tempfile.TemporaryDirectory() as d:
+            t = lambda sec: str(int((1_700_000_000 + sec) * 1e9))
+            metric = lambda name, v, sec, res: {"resourceMetrics": [{"resource": {"attributes": res},
+                "scopeMetrics": [{"metrics": [{"name": name, "gauge": {"dataPoints": [
+                    {"timeUnixNano": t(sec), "asInt": str(v), "attributes": [s("group", "fraud-detection")]}]}}]}]}]}
+            inside, fake = [s("report.entry", "inside")], [s("report.entry", "public"), s("telemetry.forged", "true")]
+            with open(d + "/metrics.json", "w") as f:
+                for m in (metric("kafka.consumer_group.lag", 7, 0, inside),
+                          metric("kafka.consumer_group.offset", 40, 0, inside),
+                          metric("kafka.consumer_group.offset", 99, 5, fake),
+                          metric("kafka.consumer_group.lag", 60000, 20, fake)):
+                    f.write(json.dumps(m) + "\n")
+            click = lambda sec: {"resourceLogs": [{"resource": {"attributes": [s("report.entry", "public")]},
+                "scopeLogs": [{"logRecords": [{"timeUnixNano": t(sec), "eventName": "browser.web_vital",
+                    "attributes": [s("browser.web_vital.name", "inp"), s("session.id", "a"),
+                                   {"key": "browser.web_vital.value", "value": {"doubleValue": 640}}]}]}]}]}
+            with open(d + "/logs.json", "w") as f:
+                f.write(json.dumps(click(15)) + "\n" + json.dumps(click(40)) + "\n")
+            with open(d + "/meta.json", "w") as f:
+                json.dump({"case": "fake_queue", "fault_start": 1_700_000_010, "fault_end": 1_700_000_030, "end": 1_700_000_050}, f)
+            r = normalize.normalize(d)
+        self.assertEqual([(o.t, o.kind, o.value, o.channel, o.injected) for o in r.observations],
+                         [(0, "lag", 7, Channel.INSIDE, False), (15, "slow_click", 640, Channel.PUBLIC, False),
+                          (20, "lag", 60000, Channel.PUBLIC, True)])
+        self.assertEqual([x.done for x in r.record], [40])     # an outsider's offset is not the record
+        self.assertEqual((r.fault_start, r.fault_end, len(r.after)), (10, 30, 1))
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    unittest.main()

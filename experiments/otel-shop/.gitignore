@@ -5,3 +5,4 @@ results/
 overlays/envoy.patched.tmpl.yaml
 __pycache__/
 *.pyc
+up.log
