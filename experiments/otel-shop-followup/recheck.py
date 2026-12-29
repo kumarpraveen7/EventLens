@@ -1,6 +1,7 @@
 """Judge the queue readings of the ten runs (reads.csv) under simple waiting rules.
 Usage: python3 recheck.py   -> prints the table and writes decisions.csv"""
 
+import copy
 import csv
 import os
 import statistics
@@ -8,6 +9,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "otel-shop"))
+import fixed_gate
 from otelshop import policies as P
 from otelshop.model import ADD_WORKERS, Channel, Observation, RecordSample, Recording, TARGET_GROUP
 
@@ -98,3 +100,27 @@ if __name__ == "__main__":
         print(f"{run}: {done[P.SUSTAIN_TICKS].done - done[0].done}; {round(long[-1] - long[0])}")
     print("recordings of any case with nothing done in the first 30 s:",
           [k for k, r in sorted(recs.items()) if r.record[P.SUSTAIN_TICKS].done == r.record[0].done])
+    print("\n| the gate | real slow queue: added workers | asked a person only | did nothing | clears by itself: added workers | asked a person | asked, other 4 cases |")
+    print("|---|---|---|---|---|---|---|")
+    fixed = {k: fixed_gate.run(r) for k, r in sorted(recs.items())}
+    first = {k: (queue_rule(r, "door_gate"), None) for k, r in sorted(recs.items())}
+    for name, got in (("as measured", first), ("fixed", fixed)):
+        q, b = [[got[run, c] for run in range(1, 11)] for c in ("slow_queue", "queue_blip")]
+        rest = [v for (run, c), v in got.items() if c not in ("slow_queue", "queue_blip")]
+        assert not any(a for a, _ in rest)
+        n = lambda xs, f: sum(1 for a, k in xs if f(a, k))
+        print(f"| {name} | {n(q, lambda a, k: a)}/10 | {n(q, lambda a, k: not a and k)}/10 | {n(q, lambda a, k: not a and not k)}/10 "
+              f"| {n(b, lambda a, k: a)}/10 | {n(b, lambda a, k: k)}/10 | {n(rest, lambda a, k: k)}/40 |")
+    since = lambda k, t: "-" if t is None else round(t - recs[k].fault_start)
+    print("\nreal slow queue, seconds after fault. run: as measured; fixed adds workers; fixed asks")
+    for run in range(1, 11):
+        k = (run, "slow_queue")
+        print(f"{run}: {since(k, first[k][0])}; {since(k, fixed[k][0])}; {since(k, fixed[k][1])}")
+    print("self-clearing queue, runs where the fixed gate asks:", [r for r in range(1, 11) if fixed[r, "queue_blip"][1]])
+    print("\nprogress figures cut off 45 s into the fault. run: as measured; fixed adds workers; fixed asks")
+    for run in range(1, 11):
+        k = (run, "slow_queue")
+        r = copy.deepcopy(recs[k])
+        r.record = [s for s in r.record if s.t <= r.fault_start + 45]
+        a, b = fixed_gate.run(r)
+        print(f"{run}: {since(k, queue_rule(r, 'door_gate'))}; {since(k, a)}; {since(k, b)}")

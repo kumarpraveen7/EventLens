@@ -46,6 +46,8 @@ seconds ([follow-up](../otel-shop-followup/README.md)). The rule was not changed
   recordings. Waiting 60 seconds left every self-clearing queue alone and repaired all ten
   slow ones, so it did at least as well as the gate
   ([follow-up](../otel-shop-followup/README.md)).
+- **That waiting would stop fakes.** We checked that too: waiting 30, 60 or 90 seconds was
+  still fooled by all ten faked-click recordings ([follow-up](../otel-shop-followup/CLICKS.md)).
 - These are decisions on recordings. Workers were never added, so the harm of a wrong
   repair wasn't measured. Switching the slow feature off was really done, and clicks went
   back to normal in all ten runs.

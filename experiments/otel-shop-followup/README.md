@@ -1,5 +1,7 @@
 # Follow-up: is the gate better than just waiting, and why did it miss one queue?
 
+This page is about queues. For fake click reports, see [CLICKS.md](CLICKS.md).
+
 This looks again at the ten measured runs in `../otel-shop`. No new run of the shop.
 
 ## Written before looking at the queue readings
@@ -44,6 +46,30 @@ own claim and not a fresh test.
   look covers 30 seconds, so a single long reading can count three times.
 
 All four expectations held.
+
+## Two faults in the gate, fixed
+
+A reviewer pointed out two faults in the queue half of the gate. The ten measured runs
+stand as they were; `fixed_gate.py` is a separate, corrected version, checked on the same
+recordings.
+
+1. **One long reading could count three times.** The fixed gate needs three separate long
+   readings in a row. This moved one decision: run 7, ten seconds later.
+2. **Out-of-date progress counted as current.** With the progress figures cut off 45 seconds
+   into the fault, the measured gate still added workers in two of ten runs, once 30 seconds
+   earlier than with full data. The fixed gate asks a person in all ten.
+
+It also asks a person when it has no normal pace to compare with, where the measured gate
+did nothing:
+
+| the gate | real slow queue: added workers | asked a person only | did nothing | clears by itself: added workers | asked a person | asked, other 4 cases |
+|---|---|---|---|---|---|---|
+| as measured | 9/10 | 0/10 | 1/10 | 0/10 | 0/10 | 0/40 |
+| fixed | 9/10 | 1/10 | 0/10 | 0/10 | 2/10 | 0/40 |
+
+So the queue that was missed in run 1 now reaches a person, 49 seconds after the fault. The
+price is that a person is also asked about two queues that cleared by themselves. Waiting 60
+seconds still did better on these recordings: all ten repaired, and nobody asked.
 
 ## Limits
 
