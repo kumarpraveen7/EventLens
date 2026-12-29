@@ -1,0 +1,81 @@
+# Live click runs (ten minutes each): real slow clicks, and fake reports flat or shaped to
+# match the real spread. Scored with the waiting rules. Starts only when its config changes.
+name: otel-shop-clicks
+
+on:
+  push:
+    paths:
+      - "experiments/otel-shop-live/run-config-clicks.json"
+      - ".github/workflows/otel-shop-clicks.yml"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: otel-shop-clicks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      cases: ${{ steps.m.outputs.cases }}
+      runs: ${{ steps.m.outputs.runs }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: m
+        working-directory: experiments/otel-shop-live
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          c = json.load(open("run-config-clicks.json"))
+          print("cases=" + json.dumps(c["cases"]))
+          print("runs=" + str(c["runs"]))
+          PY
+
+  run:
+    needs: setup
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        case: ${{ fromJSON(needs.setup.outputs.cases) }}
+    defaults: { run: { working-directory: experiments/otel-shop-live } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -q playwright==1.66.1 && playwright install --with-deps chromium > /dev/null
+      - name: Runs for this case
+        env:
+          CASE: ${{ matrix.case }}
+          RUNS: ${{ needs.setup.outputs.runs }}
+        run: for r in $(seq 1 "$RUNS"); do RUN=$r bash scripts/run_clicks_live.sh; done
+      - run: python3 measure_clicks.py one
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: clicks-${{ matrix.case }}
+          path: experiments/otel-shop-live/recordings/
+
+  combine:
+    needs: [setup, run]
+    if: always() && needs.run.result != 'cancelled'
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: experiments/otel-shop-live } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: actions/download-artifact@v4
+        with: { path: experiments/otel-shop-live/results }
+      - run: |
+          for d in results/clicks-*; do mkdir -p "$d/recordings" && mv "$d"/*/ "$d/recordings/" 2>/dev/null || true; done
+          python3 measure_clicks.py combine
+          { echo '## Live click results (fired / runs)'; echo; cat results/clicks.md; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with: { name: all-clicks, path: "experiments/otel-shop-live/results/*click*" }
