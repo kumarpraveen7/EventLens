@@ -24,7 +24,6 @@ jobs:
     outputs:
       triples: ${{ steps.m.outputs.triples }}
       runs: ${{ steps.m.outputs.runs }}
-      strength: ${{ steps.m.outputs.strength }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -38,11 +37,10 @@ jobs:
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json
           c = json.load(open("run-config.json"))
-          t = [{"policy": p, "case": ca, "load": l}
-               for ca in c["cases"] for l in c["loads"] for p in c["policies"]]
+          t = [{"policy": p, "case": ca, "load": l, "strength": s}
+               for ca in c["cases"] for l in c["loads"] for p in c["policies"] for s in c["strengths"]]
           print("triples=" + json.dumps(t))
           print("runs=" + str(c["runs"]))
-          print("strength=" + str(c["strength"]))
           PY
 
   run:
@@ -66,14 +64,14 @@ jobs:
           POLICY: ${{ matrix.t.policy }}
           CASE: ${{ matrix.t.case }}
           LOAD: ${{ matrix.t.load }}
-          STRENGTH: ${{ needs.setup.outputs.strength }}
+          STRENGTH: ${{ matrix.t.strength }}
           RUNS: ${{ needs.setup.outputs.runs }}
         run: for r in $(seq 1 "$RUNS"); do RUN=$r bash scripts/run_live.sh; done
       - run: python3 measure.py one
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: live-${{ matrix.t.policy }}-${{ matrix.t.case }}-${{ matrix.t.load }}
+          name: live-${{ matrix.t.policy }}-${{ matrix.t.case }}-${{ matrix.t.load }}-s${{ matrix.t.strength }}
           path: experiments/otel-shop-live/recordings/
 
   combine:

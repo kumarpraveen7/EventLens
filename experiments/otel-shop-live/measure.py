@@ -53,20 +53,20 @@ def med(xs):
 def table(rows):
     keys = []
     for r in rows:
-        k = (r["case"], r["load"])
+        k = (r["case"], r["load"], r["strength"])
         if k not in keys:
             keys.append(k)
-    out = ["| case | load | policy | runs | queue long (s) | cleared (s) | added workers | asked | worker-sec |",
-           "|---|---|---|---|---|---|---|---|---|"]
-    for case, load in keys:
+    out = ["| case | load | strength | policy | runs | queue long (s) | cleared (s) | added workers | asked | worker-sec |",
+           "|---|---|---|---|---|---|---|---|---|---|"]
+    for case, load, strength in keys:
         for pol in POLICIES:
-            here = [r for r in rows if r["case"] == case and r["load"] == load and r["policy"] == pol]
+            here = [r for r in rows if r["case"] == case and r["load"] == load and r["strength"] == strength and r["policy"] == pol]
             if not here:
                 continue
             add = sum(r["action"] == "add_workers" for r in here)
             ask = sum(r["action"] == "ask_person" for r in here)
             cleared = [r["cleared_at"] for r in here if r["cleared_at"] not in ("", None)]
-            out.append(f"| {case} | {load} | {pol} | {len(here)} | {med([r['seconds_long'] for r in here])} "
+            out.append(f"| {case} | {load} | {strength} | {pol} | {len(here)} | {med([r['seconds_long'] for r in here])} "
                        f"| {med(cleared)} ({len(cleared)}/{len(here)}) | {add}/{len(here)} | {ask}/{len(here)} "
                        f"| {med([r['extra_worker_seconds'] for r in here])} |")
     return "\n".join(out)

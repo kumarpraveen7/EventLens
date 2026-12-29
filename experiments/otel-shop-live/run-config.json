@@ -2,7 +2,7 @@
   "policies": ["never", "at_once"],
   "cases": ["d30", "persist"],
   "loads": ["busy"],
+  "strengths": [150, 400, 900],
   "runs": 1,
-  "strength": 20,
-  "note": "trial to set the fault strength; not counted"
+  "note": "strength sweep to set the fault; not counted"
 }
