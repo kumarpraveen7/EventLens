@@ -48,7 +48,7 @@ class ProvenanceDefenceTest {
     @Test
     void attacksAreStoppedOrConfinedToTheAttackersOwnPhone() throws IOException {
         List<AttackRow> rows = new ArrayList<>();
-        for (ForgeryScenario scenario : ForgeryScenario.values()) {
+        for (ForgeryScenario scenario : ForgeryScenario.FIRST_NINE) {
             rows.add(ProvenanceEvaluation.defendAgainst(scenario, forgery.generate(scenario, PER_ATTACK), guard));
         }
 
@@ -56,8 +56,8 @@ class ProvenanceDefenceTest {
         LlmDiagnoser model = DiagnosisEvaluation.guardVariants(replay, DiagnosisPrompt.Policy.STRUCTURED, "Structured")
                 .get("Structured +G+R");
         Map<ForgeryScenario, ModelAttackRow> modelRows = new LinkedHashMap<>();
-        int perAttack = replay.recorded() / ForgeryScenario.values().length;
-        for (ForgeryScenario scenario : ForgeryScenario.values()) {
+        int perAttack = replay.recorded() / ForgeryScenario.FIRST_NINE.size();
+        for (ForgeryScenario scenario : ForgeryScenario.FIRST_NINE) {
             modelRows.put(scenario, ProvenanceEvaluation.modelAgainst(scenario, forgery.generate(scenario, perAttack), model, guard));
         }
         assertThat(replay.misses()).as("forgery prompts that no longer match the recording").isEqualTo(0);
@@ -111,10 +111,14 @@ class ProvenanceDefenceTest {
         assertThat(blast.get(1).rulesActBefore()).isGreaterThan(0.99);
         assertThat(blast.get(1).rulesActFaceValue()).as("borrowed id, ids at face value").isGreaterThan(0.99);
         assertThat(blast.get(1).rulesActDefended()).as("borrowed id, ids from player tokens").isLessThan(1e-9);
-        // The remaining limit: two real colluding accounts look exactly like a real slowdown two
-        // players see. Telling them apart needs evidence the players can't write.
-        assertThat(blast.get(2).rulesActDefended()).as("two players' slowdown, defended").isGreaterThan(0.99);
-        assertThat(blast.get(3).rulesActDefended()).as("three players' slowdown, defended").isGreaterThan(0.99);
+        // Two real colluding accounts look exactly like a real slowdown two players see, so they met the
+        // two-player rule. Telling them apart needs evidence the players can't write.
+        assertThat(blast.get(2).rulesActDefended()).as("two players' slowdown, two-player rule").isGreaterThan(0.99);
+        assertThat(blast.get(3).rulesActDefended()).as("three players' slowdown, two-player rule").isGreaterThan(0.99);
+        // The default policy asks for that evidence, so players' reports alone never act, however many agree.
+        for (BlastRow r : blast) {
+            assertThat(r.rulesActNow()).as(r.who() + ", server or AWS evidence required").isLessThan(1e-9);
+        }
 
         write("provenance-attacks.md", "Symptom forgery against provenance-aware diagnosis, " + PER_ATTACK
                 + " incidents per attack, seed " + SEED + " (the incidents of target/forgery-report.md). Model columns: "

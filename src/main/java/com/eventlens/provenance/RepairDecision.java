@@ -27,7 +27,7 @@ import java.util.List;
  * @param recordEvidence        the system of record's answers the decision relied on or couldn't rely on
  * @param evidenceComplete      every piece of evidence behind the finding is still known
  * @param requiresHumanApproval true exactly when the outcome is ESCALATE
- * @param policyVersion         the policy that decided, e.g. {@code evidence-gate/1 (fresh-record)}
+ * @param policyVersion         the policy that decided, e.g. {@code evidence-gate/2 (fresh-record)}
  * @param evaluatedAt           when it decided
  * @param preconditions         what must still hold when the repair runs, checked atomically by the
  *                              operation that runs it (e.g. "turn T is still unscored"). Empty for
@@ -89,7 +89,7 @@ public record RepairDecision(Outcome outcome, RecoveryAction action, Scope scope
         CORROBORATED_BY_SERVER,
         /** AWS-side authenticated reports support the finding. */
         CORROBORATED_BY_INFRASTRUCTURE,
-        /** Enough different authenticated players made the same claim. */
+        /** Enough different authenticated players made the same claim. Only under the two-player rule, which the live app doesn't use. */
         CORROBORATED_BY_PLAYERS,
         /** The system of record confirms, with a current watermark, that the effect hasn't happened. */
         CONFIRMED_NOT_APPLIED,
@@ -113,7 +113,7 @@ public record RepairDecision(Outcome outcome, RecoveryAction action, Scope scope
         NO_PROVENANCE,
         /** Some of the finding's evidence was forgotten, so who reported it can't be shown. */
         INCOMPLETE_EVIDENCE,
-        /** A repair reaching others rests only on too few players' claims. */
+        /** A repair reaching others rests only on players' claims. */
         UNCORROBORATED,
         /** No system of record is connected, so it can't be confirmed the effect hasn't happened. */
         NO_SYSTEM_OF_RECORD,

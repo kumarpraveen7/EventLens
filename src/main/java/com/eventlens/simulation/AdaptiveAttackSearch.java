@@ -150,11 +150,17 @@ public final class AdaptiveAttackSearch {
 
     private final RecoveryPlanner planner = new RecoveryPlanner();
     private final RuleBasedDiagnoser rules = new RuleBasedDiagnoser();
-    private final ProvenanceGuard guard = new ProvenanceGuard();
+    private final ProvenanceGuard guard;
     private final long seed;
 
     public AdaptiveAttackSearch(long seed) {
+        this(seed, new ProvenanceGuard());
+    }
+
+    /** Searches against another policy, such as the two-player rule the defence had until 29 Dec. */
+    public AdaptiveAttackSearch(long seed, ProvenanceGuard guard) {
         this.seed = seed;
+        this.guard = guard;
     }
 
     // ---------------------------------------------------------------- games

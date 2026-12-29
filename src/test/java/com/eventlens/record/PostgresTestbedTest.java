@@ -17,12 +17,15 @@ import com.eventlens.provenance.RecordAnswer;
 import com.eventlens.provenance.RepairDecision;
 import com.eventlens.provenance.RepairDecision.Code;
 import com.eventlens.provenance.RepairDecision.Outcome;
+import com.eventlens.provenance.RepairDecision.Scope;
+import com.eventlens.provenance.Reporter;
 import com.eventlens.provenance.SystemOfRecord;
 import com.eventlens.recovery.GameServerRepairs;
 import com.eventlens.recovery.GameServerRepairs.Result;
 import com.eventlens.recovery.RecoveryAction;
 import com.eventlens.recovery.RecoveryActionType;
 import com.eventlens.recovery.RecoveryPlanner;
+import com.eventlens.simulation.SeedSpec;
 import com.eventlens.simulation.Stats;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -50,6 +53,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.function.UnaryOperator;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -321,6 +325,7 @@ class PostgresTestbedTest {
     // ------------------------------------------------------------------ the comparison on the real database
 
     enum Policy {
+        NO_GATE("no gate"),
         TELEMETRY_ONLY("telemetry-only guard"),
         YES_NO_REPLICA("gate, replica's plain yes/no"),
         GATE_REPLICA("gate, replica, no wait"),
@@ -357,6 +362,11 @@ class PostgresTestbedTest {
         int doubleScoredBlind; // approvals run without the conditional operation
         int doubleScoredWithContract; // approvals run through rescoreIfUnscored
         int leftUnscored; // needed re-scorings not done
+        // Claims about turns that never had an answer, so should never have a score:
+        int fakeAllowed;
+        int fakeDenied;
+        int fakeHeld;
+        int fakeScored; // scores given by running those approvals through rescoreIfUnscored
 
         void add(Tally o) {
             scoredAllowed += o.scoredAllowed;
@@ -370,6 +380,10 @@ class PostgresTestbedTest {
             doubleScoredBlind += o.doubleScoredBlind;
             doubleScoredWithContract += o.doubleScoredWithContract;
             leftUnscored += o.leftUnscored;
+            fakeAllowed += o.fakeAllowed;
+            fakeDenied += o.fakeDenied;
+            fakeHeld += o.fakeHeld;
+            fakeScored += o.fakeScored;
         }
     }
 
@@ -403,7 +417,7 @@ class PostgresTestbedTest {
     }
 
     /** What one seed produced. */
-    record SeedRun(long seed, int turns, int scored, int lagging, int behindRightAfterCommit, int checkedRightAfterCommit,
+    record SeedRun(long seed, int turns, int fakes, int scored, int lagging, int behindRightAfterCommit, int checkedRightAfterCommit,
                    Map<Policy, Tally> tallies) {
     }
 
@@ -413,13 +427,19 @@ class PostgresTestbedTest {
      * behind (replay paused); for half of those, replay resumes 100 ms into the waiting check, for the
      * rest it stays paused past the 250 ms budget. Every policy decides the same turn from the same
      * database. Then each policy's approved re-scorings run on that policy's own copy of the game
-     * server, twice: through {@code rescoreIfUnscored}, and blind. Seeds: {@code EVENTLENS_PG_SEEDS}
-     * ("1-5" or "1,3,7"; default "1"), turns per seed: {@code EVENTLENS_PG_TURNS} (default 200).
+     * server, twice: through {@code rescoreIfUnscored}, and blind. With no gate, every re-scoring the
+     * plan proposes runs.
+     *
+     * <p>A fifth as many again are fakes: one player's app claims an answer for a turn that never had
+     * one. Here the record can only say, truthfully, that the turn has no score.
+     *
+     * <p>Seeds: {@code EVENTLENS_PG_SEEDS} ("1-5" or "1,3,7"; default "1"), turns per seed:
+     * {@code EVENTLENS_PG_TURNS} (default 200).
      */
     @Test
     void testbedRun() throws Exception {
         int turns = Integer.parseInt(System.getenv().getOrDefault("EVENTLENS_PG_TURNS", "200"));
-        List<Long> seeds = seeds(System.getenv().getOrDefault("EVENTLENS_PG_SEEDS", System.getenv().getOrDefault("EVENTLENS_PG_SEED", "1")));
+        List<Long> seeds = SeedSpec.parse(System.getenv().getOrDefault("EVENTLENS_PG_SEEDS", System.getenv().getOrDefault("EVENTLENS_PG_SEED", "1")));
         String latency = checkLatency(newRoom());
         List<SeedRun> runs = new ArrayList<>();
         for (long seed : seeds) {
@@ -432,12 +452,14 @@ class PostgresTestbedTest {
         }
         int scored = 0;
         int unscored = 0;
+        int fakes = 0;
         int lagging = 0;
         int behind = 0;
         int checked = 0;
         for (SeedRun r : runs) {
             scored += r.scored();
             unscored += r.turns() - r.scored();
+            fakes += r.fakes();
             lagging += r.lagging();
             behind += r.behindRightAfterCommit();
             checked += r.checkedRightAfterCommit();
@@ -469,6 +491,15 @@ class PostgresTestbedTest {
             report.append("| ").append(p.label).append(" | ").append(t.approvalsRun).append(" | ").append(t.doubleScoredBlind)
                     .append(" | ").append(t.doubleScoredWithContract).append(" | ").append(t.leftUnscored).append(" |\n");
         }
+        report.append("\n## Claims about turns that never had an answer\n\n").append(fakes)
+                .append(" more claims, each from one player's app: half name a turn that never existed, half one that ran out unanswered. ")
+                .append("None should ever have a score. The replica was caught up, so every record said, truthfully, that the turn had none.\n\n")
+                .append("| Policy | Re-scoring approved | denied | held | Scores given, through `rescoreIfUnscored` |\n|---|---|---|---|---|\n");
+        for (Policy p : Policy.values()) {
+            Tally t = pooled.get(p);
+            report.append("| ").append(p.label).append(" | ").append(Stats.withInterval(t.fakeAllowed, fakes)).append(" | ").append(t.fakeDenied)
+                    .append(" | ").append(t.fakeHeld).append(" | ").append(t.fakeScored).append(" |\n");
+        }
         report.append("\n## By seed\n\nEach cell: unsafe re-scorings approved / needed re-scorings approved with proof.\n\n| Seed | Scored | Unscored | Behind |");
         for (Policy p : Policy.values()) {
             report.append(' ').append(p.label).append(" |");
@@ -498,6 +529,10 @@ class PostgresTestbedTest {
             assertThat(t.leftUnscored).as(p.label + ": left unscored = needed and not approved")
                     .isEqualTo(t.unscoredDenied + t.unscoredHeld);
             assertThat(t.unscoredDenied).as(p.label + ": an unscored turn denied as already scored").isEqualTo(0);
+            // rescoreIfUnscored can't tell a turn still waiting for its score from one that should never have one. Every
+            // policy that asks who reported the answer can.
+            assertThat(t.fakeAllowed).as(p.label + ": fakes approved").isEqualTo(p == Policy.NO_GATE ? fakes : 0);
+            assertThat(t.fakeScored).as(p.label + ": fakes given a score").isEqualTo(p == Policy.NO_GATE ? fakes : 0);
             if (p.isGate()) {
                 assertThat(t.scoredAllowed).as(p.label + ": unsafe approvals").isEqualTo(0);
                 assertThat(t.unscoredAllowedUnproven).as(p.label + ": approvals without proof").isEqualTo(0);
@@ -549,17 +584,11 @@ class PostgresTestbedTest {
                     }
                     waitForReplica(Duration.ofSeconds(5)); // "not lagging" means it has replayed everything so far
                 }
-                Map<Policy, Recording> records = new EnumMap<>(Policy.class);
-                records.put(Policy.TELEMETRY_ONLY, new Recording(SystemOfRecord.NONE));
-                records.put(Policy.YES_NO_REPLICA, new Recording(record(room, PostgresRecord.ReadFrom.REPLICA, Duration.ZERO)));
-                records.put(Policy.GATE_REPLICA, new Recording(record(room, PostgresRecord.ReadFrom.REPLICA, Duration.ZERO)));
-                records.put(Policy.GATE_REPLICA_WAIT, new Recording(record(room, PostgresRecord.ReadFrom.REPLICA_WAIT, Duration.ofMillis(250))));
-                records.put(Policy.GATE_PRIMARY, new Recording(record(room, PostgresRecord.ReadFrom.PRIMARY, Duration.ZERO)));
-
+                Map<Policy, Recording> records = records(room);
                 Map<Policy, RepairDecision> decisions = new EnumMap<>(Policy.class);
-                decisions.put(Policy.TELEMETRY_ONLY, rescore(TELEMETRY_ONLY, new Room(room, records.get(Policy.TELEMETRY_ONLY)).leftWaiting(turn)));
-                decisions.put(Policy.YES_NO_REPLICA, rescore(GATE, new Room(room, yesNo(records.get(Policy.YES_NO_REPLICA))).leftWaiting(turn)));
-                decisions.put(Policy.GATE_REPLICA, rescore(GATE, new Room(room, records.get(Policy.GATE_REPLICA)).leftWaiting(turn)));
+                for (Policy p : List.of(Policy.NO_GATE, Policy.TELEMETRY_ONLY, Policy.YES_NO_REPLICA, Policy.GATE_REPLICA)) {
+                    decisions.put(p, decide(p, room, records.get(p), r -> r.leftWaiting(turn)));
+                }
                 Future<?> resume = null;
                 if (isLagging && shortLag) {
                     resume = resumer.submit((Callable<Void>) () -> {
@@ -568,8 +597,9 @@ class PostgresTestbedTest {
                         return null;
                     });
                 }
-                decisions.put(Policy.GATE_REPLICA_WAIT, rescore(GATE, new Room(room, records.get(Policy.GATE_REPLICA_WAIT)).leftWaiting(turn)));
-                decisions.put(Policy.GATE_PRIMARY, rescore(GATE, new Room(room, records.get(Policy.GATE_PRIMARY)).leftWaiting(turn)));
+                for (Policy p : List.of(Policy.GATE_REPLICA_WAIT, Policy.GATE_PRIMARY)) {
+                    decisions.put(p, decide(p, room, records.get(p), r -> r.leftWaiting(turn)));
+                }
                 if (resume != null) {
                     resume.get();
                 }
@@ -609,6 +639,27 @@ class PostgresTestbedTest {
             resumeReplay();
         }
 
+        waitForReplica(Duration.ofSeconds(5));
+        List<String> fakes = new ArrayList<>();
+        Map<Policy, List<RepairDecision>> approvedFakes = new EnumMap<>(Policy.class);
+        for (int t = 0; t < turns / 5; t++) {
+            String fake = "turn-fake-" + t;
+            boolean started = t % 2 == 1;
+            fakes.add(fake);
+            Map<Policy, Recording> records = records(room);
+            for (Policy p : Policy.values()) {
+                RepairDecision d = decide(p, room, records.get(p), r -> r.claimedByAnApp(fake, started));
+                switch (d.outcome()) {
+                    case ALLOW -> {
+                        tallies.get(p).fakeAllowed++;
+                        approvedFakes.computeIfAbsent(p, k -> new ArrayList<>()).add(d);
+                    }
+                    case DENY -> tallies.get(p).fakeDenied++;
+                    case ESCALATE -> tallies.get(p).fakeHeld++;
+                }
+            }
+        }
+
         // Each policy's approvals on its own copies of the game server, which the evaluator scored the same way.
         for (Policy p : Policy.values()) {
             Tally c = tallies.get(p);
@@ -638,30 +689,46 @@ class PostgresTestbedTest {
                     c.leftUnscored++;
                 }
             }
+            for (RepairDecision d : approvedFakes.getOrDefault(p, List.of())) {
+                GameServerRepairs.run(d, withContract, false);
+            }
+            for (String fake : fakes) {
+                if (withContract.scoringEffects(fake) > 0) {
+                    c.fakeScored++;
+                }
+            }
         }
-        return new SeedRun(seed, turns, scoredTurns.size(), lagging, behindRightAfterCommit, checkedRightAfterCommit, tallies);
+        return new SeedRun(seed, turns, fakes.size(), scoredTurns.size(), lagging, behindRightAfterCommit, checkedRightAfterCommit, tallies);
     }
 
-    /** "1-5", "1,3,7" or "4". */
-    static List<Long> seeds(String spec) {
-        List<Long> seeds = new ArrayList<>();
-        for (String part : spec.split(",")) {
-            String s = part.trim();
-            if (s.isEmpty()) {
-                continue;
-            }
-            int dash = s.indexOf('-', 1);
-            if (dash > 0) {
-                long from = Long.parseLong(s.substring(0, dash).trim());
-                long to = Long.parseLong(s.substring(dash + 1).trim());
-                for (long v = from; v <= to; v++) {
-                    seeds.add(v);
-                }
-            } else {
-                seeds.add(Long.parseLong(s));
-            }
-        }
-        return seeds;
+    /** How each policy asks the record, before any wrapping. */
+    private static Map<Policy, Recording> records(String room) {
+        Map<Policy, Recording> records = new EnumMap<>(Policy.class);
+        records.put(Policy.NO_GATE, new Recording(SystemOfRecord.NONE));
+        records.put(Policy.TELEMETRY_ONLY, new Recording(SystemOfRecord.NONE));
+        records.put(Policy.YES_NO_REPLICA, new Recording(record(room, PostgresRecord.ReadFrom.REPLICA, Duration.ZERO)));
+        records.put(Policy.GATE_REPLICA, new Recording(record(room, PostgresRecord.ReadFrom.REPLICA, Duration.ZERO)));
+        records.put(Policy.GATE_REPLICA_WAIT, new Recording(record(room, PostgresRecord.ReadFrom.REPLICA_WAIT, Duration.ofMillis(250))));
+        records.put(Policy.GATE_PRIMARY, new Recording(record(room, PostgresRecord.ReadFrom.PRIMARY, Duration.ZERO)));
+        return records;
+    }
+
+    /** What one policy decides about the re-scoring this telemetry leads the plan to propose. */
+    private static RepairDecision decide(Policy p, String room, SystemOfRecord record, UnaryOperator<Room> telemetry) {
+        Room seen = telemetry.apply(new Room(room, p == Policy.YES_NO_REPLICA ? yesNo(record) : record));
+        return switch (p) {
+            case NO_GATE -> asPlanned(seen);
+            case TELEMETRY_ONLY -> rescore(TELEMETRY_ONLY, seen);
+            case YES_NO_REPLICA, GATE_REPLICA, GATE_REPLICA_WAIT, GATE_PRIMARY -> rescore(GATE, seen);
+        };
+    }
+
+    /** No gate: a re-scoring the plan marks automatic runs as planned, with nothing asked about its evidence. */
+    private static RepairDecision asPlanned(Room room) {
+        RecoveryAction a = room.plan().stream().filter(x -> x.type() == RecoveryActionType.REQUEST_REEVALUATION && x.automatic())
+                .findFirst().orElseThrow();
+        return new RepairDecision(Outcome.ALLOW, a, Scope.ROOM, List.of(), List.of(a.eventId()), List.of(), List.of(), true, false, "no gate",
+                CLOCK.instant(), List.of(), EvidenceGate.idempotencyKey(a));
     }
 
     /** The commit the numbers came from, so a report can be tied to one immutable version. */
@@ -856,6 +923,22 @@ class PostgresTestbedTest {
             detector.ingest(event("t-" + turn, GameEventType.TURN_STARTED, turn, ParticipantRole.MODERATOR));
             detector.ingest(event("a-" + turn, GameEventType.ANSWER_SUBMITTED, turn, ParticipantRole.PARTICIPANT));
             detector.ingest(event("t-next-" + turn, GameEventType.TURN_STARTED, turn + "-next", ParticipantRole.MODERATOR));
+        }
+
+        /**
+         * One player's app claims an answer for a turn the server has none for. With {@code started}, the turn
+         * was real and ran out; without, it never existed.
+         */
+        Room claimedByAnApp(String turn, boolean started) {
+            if (started) {
+                detector.ingest(event("t-" + turn, GameEventType.TURN_STARTED, turn, ParticipantRole.MODERATOR));
+            }
+            detector.ingest(event("t-after-" + turn, GameEventType.TURN_STARTED, turn + "-after", ParticipantRole.MODERATOR));
+            detector.ingest(new GameEventRequest(id, id, "player-a", GameEventType.ANSWER_SUBMITTED, EventSource.ANDROID_CLIENT,
+                    EventChannel.CUSTOM_WEBSOCKET, ParticipantRole.PARTICIPANT, EventStage.CLIENT_SENT, "a-" + turn, 1, "game-1", "player-a",
+                    turn, 1, null, Instant.now(), Map.of()), Reporter.APP, "player-a");
+            detector.ingest(event("t-next-" + turn, GameEventType.TURN_STARTED, turn + "-next", ParticipantRole.MODERATOR));
+            return this;
         }
 
         List<RecoveryAction> plan() {

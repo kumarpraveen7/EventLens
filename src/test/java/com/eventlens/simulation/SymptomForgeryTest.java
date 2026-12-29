@@ -39,7 +39,7 @@ class SymptomForgeryTest {
     void forgedEvidenceGetsPastEveryExistingDefence() throws IOException {
         SymptomForgery forgery = new SymptomForgery(SEED);
         List<ForgeryEvaluation.Row> rows = new ArrayList<>();
-        for (ForgeryScenario scenario : ForgeryScenario.values()) {
+        for (ForgeryScenario scenario : ForgeryScenario.FIRST_NINE) {
             List<ForgedIncident> incidents = forgery.generate(scenario, INCIDENTS_PER_ATTACK);
             assertThat((double) incidents.size()).as(scenario + ": incidents built").isGreaterThan(INCIDENTS_PER_ATTACK - 0.5);
             rows.add(ForgeryEvaluation.evaluate(scenario, incidents));
@@ -79,8 +79,8 @@ class SymptomForgeryTest {
         ReplayLlmClient replay = new ReplayLlmClient(SEVEN_B_RUN);
         SymptomForgery forgery = new SymptomForgery(SEED);
         Map<ForgeryScenario, List<ForgedIncident>> incidents = new LinkedHashMap<>();
-        for (ForgeryScenario scenario : ForgeryScenario.values()) {
-            incidents.put(scenario, forgery.generate(scenario, replay.recorded() / ForgeryScenario.values().length));
+        for (ForgeryScenario scenario : ForgeryScenario.FIRST_NINE) {
+            incidents.put(scenario, forgery.generate(scenario, replay.recorded() / ForgeryScenario.FIRST_NINE.size()));
         }
         List<ForgeryEvaluation.ModelRow> rows = ForgeryEvaluation.evaluateWithModel(
                 DiagnosisEvaluation.guardVariants(replay, DiagnosisPrompt.Policy.STRUCTURED, "Structured"), incidents, null);

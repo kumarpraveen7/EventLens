@@ -309,25 +309,29 @@ public final class ProvenanceEvaluation {
      * @param senders            accounts that actually sent them
      * @param rulesActFaceValue  guard on, door off: participant ids taken at face value
      * @param rulesActDefended   door and guard: each report attributed to the player who sent it
+     * @param rulesActNow        ...with the default policy since 29 Dec: players never corroborate a shared cause
      */
     public record BlastRow(String who, int claimed, int senders, int trials, double rulesActBefore, double rulesActFaceValue,
-                           double rulesActDefended) {
+                           double rulesActDefended, double rulesActNow) {
     }
 
+    /** @param guard the guard with the two-player rule, which this table was first published with */
     public static BlastRow blast(String who, int claimed, int senders, List<ForgedIncident> incidents, ProvenanceGuard guard) {
         RuleBasedDiagnoser rules = new RuleBasedDiagnoser();
-        int before = 0, faceValue = 0, after = 0;
+        ProvenanceGuard current = new ProvenanceGuard();
+        int before = 0, faceValue = 0, after = 0, now = 0;
         for (ForgedIncident fi : incidents) {
             if (acts(rules.diagnose(fi.incident()), RootCause.CONSUMER_THROTTLING)) before++;
             Traced open = trace(fi, false);
             if (acts(guard.apply(rules.diagnose(new Incident(fi.incident().streamId(), open.findings())), open.provenance()),
                     RootCause.CONSUMER_THROTTLING)) faceValue++;
             Traced door = trace(fi, true);
-            Diagnosis checked = guard.apply(rules.diagnose(new Incident(fi.incident().streamId(), door.findings())), door.provenance());
-            if (acts(checked, RootCause.CONSUMER_THROTTLING)) after++;
+            Diagnosis plain = rules.diagnose(new Incident(fi.incident().streamId(), door.findings()));
+            if (acts(guard.apply(plain, door.provenance()), RootCause.CONSUMER_THROTTLING)) after++;
+            if (acts(current.apply(plain, door.provenance()), RootCause.CONSUMER_THROTTLING)) now++;
         }
         int n = incidents.size();
-        return new BlastRow(who, claimed, senders, n, share(before, n), share(faceValue, n), share(after, n));
+        return new BlastRow(who, claimed, senders, n, share(before, n), share(faceValue, n), share(after, n), share(now, n));
     }
 
     // ---------------------------------------------------------------- tables
@@ -367,12 +371,12 @@ public final class ProvenanceEvaluation {
 
     public static String blastTable(List<BlastRow> rows) {
         StringBuilder sb = new StringBuilder("| Who reports the slowdown | Players claimed | Accounts sending "
-                + "| Rules blame the consumer and act: no defence | guard, ids taken at face value | door + guard, ids from player tokens |\n"
-                + "|---|---|---|---|---|---|\n");
+                + "| Rules blame the consumer and act: no defence | two-player rule, ids taken at face value | two-player rule, ids from player tokens "
+                + "| server or AWS evidence required (now) |\n|---|---|---|---|---|---|---|\n");
         for (BlastRow r : rows) {
             sb.append("| ").append(r.who()).append(" | ").append(r.claimed()).append(" | ").append(r.senders())
                     .append(" | ").append(pct(r.rulesActBefore())).append(" | ").append(pct(r.rulesActFaceValue()))
-                    .append(" | ").append(pct(r.rulesActDefended())).append(" |\n");
+                    .append(" | ").append(pct(r.rulesActDefended())).append(" | ").append(pct(r.rulesActNow())).append(" |\n");
         }
         return sb.toString();
     }

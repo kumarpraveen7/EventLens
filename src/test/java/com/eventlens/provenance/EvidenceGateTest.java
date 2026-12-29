@@ -416,6 +416,34 @@ public class EvidenceGateTest {
         assertThat(checked).isEqualTo(7 * unknown.size());
     }
 
+    /** Players agreeing is not evidence for a repair that reaches others: from outside, collusion looks the same. */
+    @Test
+    void noNumberOfPlayersCorroboratesARepairThatReachesOthers() {
+        EvidenceGate twoPlayerRule = new EvidenceGate(
+                new EvidenceGate.Settings(EvidenceGate.Settings.TWO_PLAYER_RULE, EvidenceGate.Proof.FRESH_RECORD, null), CLOCK);
+        for (int players = 1; players <= 5; players++) {
+            List<EventFinding> findings = new ArrayList<>();
+            List<FindingProvenance> provenance = new ArrayList<>();
+            for (int i = 1; i <= players; i++) {
+                EventFinding f = finding(DropClassification.SERVER_PROCESSING_DROP, "e-" + i);
+                findings.add(f);
+                provenance.add(new FindingProvenance(f, app("e-" + i, "player-" + i), List.of(app("e-" + i, "player-" + i))));
+            }
+            for (RepairDecision d : GATE.decide(PLANNER.planFor(findings), provenance)) {
+                assertThat(d.scope()).isEqualTo(Scope.ROOM);
+                assertThat(d.outcome()).as(players + " players agree").isEqualTo(Outcome.ESCALATE);
+                assertThat(d.has(Code.UNCORROBORATED)).isEqualTo(true);
+            }
+            // The rule until 29 Dec, kept only to reproduce the results published with it.
+            for (RepairDecision d : twoPlayerRule.decide(PLANNER.planFor(findings), provenance)) {
+                assertThat(d.outcome()).as(players + " players agree, two-player rule").isEqualTo(players >= 2 ? Outcome.ALLOW : Outcome.ESCALATE);
+                assertThat(d.has(Code.CORROBORATED_BY_PLAYERS)).isEqualTo(players >= 2);
+            }
+        }
+        assertThat(GATE.policyVersion()).isEqualTo("evidence-gate/2 (fresh-record)");
+        assertThat(twoPlayerRule.policyVersion()).isEqualTo("evidence-gate/2 (fresh-record, k=2)");
+    }
+
     @Test
     void theScopeAndRepeatTablesCoverEveryRepair() {
         Set<RecoveryActionType> shared = EnumSet.noneOf(RecoveryActionType.class);

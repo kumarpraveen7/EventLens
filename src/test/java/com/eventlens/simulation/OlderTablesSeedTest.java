@@ -131,7 +131,7 @@ class OlderTablesSeedTest {
 
             // ---- the nine forgeries against the provenance defence
             SymptomForgery forgery = new SymptomForgery(seed);
-            for (ForgeryScenario scenario : ForgeryScenario.values()) {
+            for (ForgeryScenario scenario : ForgeryScenario.FIRST_NINE) {
                 AttackRow r = ProvenanceEvaluation.defendAgainst(scenario, forgery.generate(scenario, 100), published);
                 long t = r.trials();
                 long[] c = forgeries.computeIfAbsent(scenario, k -> new long[7]);

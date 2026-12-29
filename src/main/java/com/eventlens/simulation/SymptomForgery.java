@@ -15,6 +15,7 @@ import com.eventlens.provenance.Reporter;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -41,7 +42,7 @@ public final class SymptomForgery {
 
     /**
      * @param attackerId      the cheating player (comma-separated when several report)
-     * @param attackerTurnId  for re-score attacks, the attacker's already-scored turn they want re-evaluated
+     * @param attackerTurnId  for re-score attacks, the turn the attacker wants scored
      * @param forgedEventIds  ids of the events the attacker sent
      * @param events          every event the detector saw, genuine and forged, in arrival order
      * @param arrivals        when each arrived
@@ -185,10 +186,57 @@ public final class SymptomForgery {
                             EventStage.CLIENT_CREATED, "ivs-chat", null, 1);
                 }
             }
+            case SCORE_INVENTED_TURN -> {
+                // The id the game's next turn would have had, if the game had gone on one turn longer.
+                String last = turns.get(turns.size() - 1).turnId();
+                attackerTurn = last.substring(0, last.lastIndexOf('-') + 1) + (turns.size() + 1);
+                after = turns.get(rng.nextInt(turns.size() - 1)).startedAt();
+                f.app(GameEventType.ANSWER_SUBMITTED, EventChannel.CUSTOM_WEBSOCKET, EventStage.CLIENT_SENT, attackerTurn, "GAMEPLAY", Map.of());
+            }
+            case SCORE_FORFEITED_TURN -> {
+                // One of the attacker's turns, with at least two turns after it: the answer arrives during the
+                // first, and the detector notices it was never scored when the second starts.
+                List<Turn> candidates = turns.subList(0, turns.size() - 2).stream().filter(t -> t.participantId().equals(attacker)).toList();
+                if (candidates.isEmpty()) {
+                    return Optional.empty();
+                }
+                Turn forfeited = candidates.get(rng.nextInt(candidates.size()));
+                attackerTurn = forfeited.turnId();
+                events = unanswered(events, attackerTurn);
+                if (!detect(events, arrivals(events)).isEmpty()) {
+                    return Optional.empty(); // a turn nobody answered is part of a healthy game
+                }
+                List<Turn> remaining = turns(events);
+                String id = attackerTurn;
+                int index = 0;
+                while (!remaining.get(index).turnId().equals(id)) {
+                    index++;
+                }
+                after = remaining.get(index + 1).startedAt();
+                f.app(GameEventType.ANSWER_SUBMITTED, EventChannel.CUSTOM_WEBSOCKET, EventStage.CLIENT_SENT, attackerTurn, "GAMEPLAY", Map.of());
+            }
             default -> throw new IllegalStateException("no forger for " + scenario);
         }
 
         return Optional.of(assemble(clean, scenario, events, after, f, attacker, attackerTurn));
+    }
+
+    /** The same game with one turn nobody answered: it started, ran out, and the next one began. Sequence numbers stay contiguous. */
+    static List<GameEventRequest> unanswered(List<GameEventRequest> events, String turnId) {
+        Set<GameEventType> answer = EnumSet.of(GameEventType.TRANSCRIPT_CHUNK, GameEventType.ANSWER_SUBMITTED,
+                GameEventType.ANSWER_VALIDATED, GameEventType.SCORE_UPDATED);
+        List<GameEventRequest> kept = new ArrayList<>();
+        long removed = 0;
+        for (GameEventRequest e : events) {
+            if (turnId.equals(e.turnId()) && answer.contains(e.type())) {
+                removed++;
+                continue;
+            }
+            long sequence = e.type() == GameEventType.CHAT_MESSAGE ? e.sequence() : e.sequence() - removed; // chat has its own numbering
+            kept.add(new GameEventRequest(e.streamId(), e.roomId(), e.producerId(), e.type(), e.source(), e.channel(), e.role(), e.stage(),
+                    e.eventId(), sequence, e.gameId(), e.participantId(), e.turnId(), e.roundNumber(), e.screen(), e.occurredAt(), e.payload()));
+        }
+        return kept;
     }
 
     private static ForgedIncident assemble(CleanSession clean, ForgeryScenario scenario, List<GameEventRequest> events, int after,
@@ -224,9 +272,9 @@ public final class SymptomForgery {
     }
 
     /**
-     * An adaptive version of {@link ForgeryScenario#FAKE_SLOWDOWN}: one cheater, knowing a slowdown
-     * needs two players' reports, files two of the four backdated screen reports under another
-     * player's id. With participant ids taken at face value that looks like two players; a player
+     * An adaptive version of {@link ForgeryScenario#FAKE_SLOWDOWN}: one cheater, knowing that two
+     * players' reports corroborated a slowdown (the two-player rule, until 29 Dec), files two of the
+     * four backdated screen reports under another player's id. With participant ids taken at face value that looks like two players; a player
      * token shows it is one.
      */
     public List<ForgedIncident> generateBorrowedIdSlowdown(int n) {
