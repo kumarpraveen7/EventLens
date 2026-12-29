@@ -24,8 +24,8 @@ import java.util.Map;
  * with no watermark. The evidence gate must not trust that absence either.
  *
  * <p>It is also the game server's write side ({@link GameServerRepairs}): {@link #rescoreIfUnscored}
- * runs atomically on the primary. {@link #scoreUnconditionally} is what an executor without that
- * contract would do. {@link #scoringEffects} counts how many times each turn was scored, so tests
+ * and {@link #rescoreIfAnsweredAndUnscored} run atomically on the primary. {@link #scoreUnconditionally}
+ * is what an executor without that contract would do. {@link #scoringEffects} counts how many times each turn was scored, so tests
  * can see a turn scored twice.
  */
 public final class ReplicatedRecord implements SystemOfRecord, GameServerRepairs {
@@ -34,6 +34,7 @@ public final class ReplicatedRecord implements SystemOfRecord, GameServerRepairs
     private final Map<Long, Long> appliedAt = new HashMap<>();
     private final Map<String, Integer> scoringEffects = new HashMap<>();
     private final java.util.Set<String> usedKeys = new java.util.HashSet<>();
+    private final java.util.Set<String> answered = new java.util.HashSet<>();
     private long primaryPosition;
     private long replicaPosition;
     private boolean primaryReachable = true;
@@ -68,6 +69,16 @@ public final class ReplicatedRecord implements SystemOfRecord, GameServerRepairs
         }
         commitScore(turnId);
         return Result.APPLIED;
+    }
+
+    /** The game server receives an answer for {@code turn}, which it had started. */
+    public synchronized void receiveAnswer(String turn) {
+        answered.add(turn);
+    }
+
+    @Override
+    public synchronized Result rescoreIfAnsweredAndUnscored(String turnId, String idempotencyKey) {
+        return answered.contains(turnId) ? rescoreIfUnscored(turnId, idempotencyKey) : Result.NO_ANSWER;
     }
 
     /** How many times {@code turn} has been scored. More than once is the harm the gate exists to prevent. */

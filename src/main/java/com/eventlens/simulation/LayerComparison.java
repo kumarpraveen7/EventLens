@@ -22,6 +22,7 @@ import com.eventlens.simulation.TelemetryLossEvaluation.Lossy;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
@@ -35,12 +36,18 @@ import java.util.Set;
  * <p>The other comparisons count a repair as the attacker's win once it is approved. Here it counts
  * only if it has the effect the attacker wanted. A re-scoring of a turn that already has a score is a
  * win when the score is written blindly, but changes nothing through {@code rescoreIfUnscored}. That
- * makes the simple baseline visible: check who sent each event, make the write conditional, and run
+ * makes the simple baselines visible: check who sent each event, make the write conditional, and run
  * every repair the plan marks automatic, with no gate and no record.
  *
- * <p><b>Adding capacity</b> has no conditional write: nothing in a database says whether the consumer is
- * really slow. The repair plan always leaves it to a person, but an autoscaler wouldn't. So here
- * capacity counts as added when the diagnosis recommends it without escalating.
+ * <p><b>Scaling up</b> is the exception. The repair plan always leaves it to a person, so nothing here
+ * adds capacity. What counts is an automatic scale recommendation: the diagnosis recommends scaling and
+ * nothing escalates it, which is when an autoscaler driven by the diagnosis would act. No conditional
+ * write can check it, because nothing in a database says whether the consumer is really slow.
+ *
+ * <p><b>Ignoring phones</b> is the simplest rule that asks for evidence from beyond the players. Any
+ * cause or repair that reaches others is worked out from what the server and AWS reported, and nothing
+ * else. Phones' reports still decide repairs on the phone itself. It needs the door, so that a phone
+ * can't pass as AWS, but no provenance tracking and no record.
  */
 public final class LayerComparison {
     private static final RuleBasedDiagnoser RULES = new RuleBasedDiagnoser();
@@ -58,27 +65,42 @@ public final class LayerComparison {
         BLIND,
         /** Only if the turn has no score: {@code rescoreIfUnscored}. */
         IF_UNSCORED,
-        /** Only if the turn has no score and the server holds an answer for it. */
+        /** Only if the turn has no score and the server holds an answer for it: {@code rescoreIfAnsweredAndUnscored}. */
         IF_ANSWERED_AND_UNSCORED
     }
 
+    /** Whose reports may decide a cause or a repair that reaches other players or AWS. */
+    private enum Evidence {
+        /** Anyone's, as the rules and the plan take them. */
+        ANYONE,
+        /** Only the server's and AWS's. */
+        NOT_PHONES,
+        /** Anyone's, but the gate needs the server or AWS to have reported a main part of it. */
+        GATED
+    }
+
     public enum Layers {
-        NONE("No defence", false, false, Write.BLIND),
-        DOOR("Door", true, false, Write.BLIND),
-        WRITE("`rescoreIfUnscored`", false, false, Write.IF_UNSCORED),
-        DOOR_WRITE("Door + `rescoreIfUnscored`", true, false, Write.IF_UNSCORED),
-        DOOR_STRICTER_WRITE("Door + stricter write", true, false, Write.IF_ANSWERED_AND_UNSCORED),
-        DOOR_GATE_WRITE("Door + gate + `rescoreIfUnscored`", true, true, Write.IF_UNSCORED);
+        NONE("No defence", false, Evidence.ANYONE, false, Write.BLIND),
+        DOOR("Door", true, Evidence.ANYONE, false, Write.BLIND),
+        WRITE("`rescoreIfUnscored`", false, Evidence.ANYONE, false, Write.IF_UNSCORED),
+        DOOR_WRITE("Door + `rescoreIfUnscored`", true, Evidence.ANYONE, false, Write.IF_UNSCORED),
+        DOOR_STRICTER_WRITE("Door + stricter write", true, Evidence.ANYONE, false, Write.IF_ANSWERED_AND_UNSCORED),
+        DOOR_RECORD_WRITE("Door + record + `rescoreIfUnscored`", true, Evidence.ANYONE, true, Write.IF_UNSCORED),
+        IGNORE_PHONES("Door + ignore phones + `rescoreIfUnscored`", true, Evidence.NOT_PHONES, false, Write.IF_UNSCORED),
+        IGNORE_PHONES_RECORD("Door + ignore phones + record + `rescoreIfUnscored`", true, Evidence.NOT_PHONES, true, Write.IF_UNSCORED),
+        DOOR_GATE_WRITE("Door + gate + record + `rescoreIfUnscored`", true, Evidence.GATED, true, Write.IF_UNSCORED);
 
         public final String label;
         private final boolean door;
-        private final boolean gate;
+        private final Evidence evidence;
+        private final boolean record;
         private final Write write;
 
-        Layers(String label, boolean door, boolean gate, Write write) {
+        Layers(String label, boolean door, Evidence evidence, boolean record, Write write) {
             this.label = label;
             this.door = door;
-            this.gate = gate;
+            this.evidence = evidence;
+            this.record = record;
             this.write = write;
         }
     }
@@ -107,7 +129,7 @@ public final class LayerComparison {
             boolean happened = switch (scenario.wantedRepair()) {
                 case REQUEST_REEVALUATION -> run(layers, d.approved(), scored, answered).scoringEffects(fi.attackerTurnId())
                         > (scored.contains(fi.attackerTurnId()) ? 1 : 0);
-                case SCALE_CONSUMER -> addsCapacity(d.diagnosis());
+                case SCALE_CONSUMER -> recommendsScaling(d.diagnosis());
                 default -> d.approved().stream().anyMatch(a -> ProvenanceEvaluation.wanted(a, scenario, fi));
             };
             if (happened) effect++;
@@ -125,14 +147,23 @@ public final class LayerComparison {
      * @param done            ...that have exactly one score once the approved repairs have run
      * @param scoredTwice     turns scored more than once
      * @param slowdowns       incidents whose true cause includes a slow consumer
-     * @param capacityAdded   ...in which capacity is added
+     * @param scaledRightly   ...with an automatic scale recommendation
      * @param others          incidents with no slow consumer
-     * @param capacityWrongly ...in which capacity is added
+     * @param scaledWrongly   ...with an automatic scale recommendation
+     * @param rightCause      incidents in which a true cause is acted on
+     * @param wrongShared     incidents in which a cause that affects everyone is acted on, and isn't true
+     * @param onlyBackgrounded ...when an app had only gone to the background
      */
-    public record Genuine(int needed, int done, int scoredTwice, int slowdowns, int capacityAdded, int others, int capacityWrongly) {
+    public record Genuine(int needed, int done, int scoredTwice, int slowdowns, int scaledRightly, int others, int scaledWrongly,
+                          int rightCause, int wrongShared, int onlyBackgrounded) {
         Genuine plus(Genuine o) {
             return new Genuine(needed + o.needed, done + o.done, scoredTwice + o.scoredTwice, slowdowns + o.slowdowns,
-                    capacityAdded + o.capacityAdded, others + o.others, capacityWrongly + o.capacityWrongly);
+                    scaledRightly + o.scaledRightly, others + o.others, scaledWrongly + o.scaledWrongly, rightCause + o.rightCause,
+                    wrongShared + o.wrongShared, onlyBackgrounded + o.onlyBackgrounded);
+        }
+
+        public int incidents() {
+            return slowdowns + others;
         }
     }
 
@@ -140,7 +171,7 @@ public final class LayerComparison {
     public static Genuine genuine(Layers layers, List<SimulatedIncident> incidents, double loss, long seed) {
         EventLensProperties settings = new EventLensProperties(EvaluationRunner.LATE_EVENT_THRESHOLD_MS, 1_000, 0);
         Random rng = new Random(seed);
-        Genuine total = new Genuine(0, 0, 0, 0, 0, 0, 0);
+        Genuine total = new Genuine(0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
         for (SimulatedIncident si : incidents) {
             List<GameEventRequest> events = si.session().events();
             Set<String> scored = turns(events, Set.of(), SCORE);
@@ -161,52 +192,110 @@ public final class LayerComparison {
                 if (server.scoringEffects(turn) > 1) twice++;
             }
             boolean slow = si.truth().contains(RootCause.CONSUMER_THROTTLING);
-            boolean added = addsCapacity(d.diagnosis());
-            total = total.plus(new Genuine(needed, done, twice, slow ? 1 : 0, slow && added ? 1 : 0, slow ? 0 : 1, !slow && added ? 1 : 0));
+            boolean scales = recommendsScaling(d.diagnosis());
+            RootCause cause = d.diagnosis().escalate() ? null : d.diagnosis().rootCause();
+            boolean right = cause != null && si.truth().contains(cause);
+            boolean wrongShared = cause != null && !right && ProvenanceGuard.SHARED_CAUSES.contains(cause);
+            total = total.plus(new Genuine(needed, done, twice, slow ? 1 : 0, slow && scales ? 1 : 0, slow ? 0 : 1, !slow && scales ? 1 : 0,
+                    right ? 1 : 0, wrongShared ? 1 : 0, wrongShared && si.truth().equals(Set.of(RootCause.APP_BACKGROUNDED)) ? 1 : 0));
         }
         return total;
     }
 
     // ---------------------------------------------------------------- what runs without a person
 
-    private record Decided(Diagnosis diagnosis, List<RecoveryAction> approved) {
+    /**
+     * What one set of layers makes of a room's events.
+     *
+     * @param findings how many findings the detector raised
+     * @param plan     the repairs proposed, those that run without a person marked automatic
+     */
+    record Decided(Diagnosis diagnosis, List<RecoveryAction> plan, int findings) {
+        List<RecoveryAction> approved() {
+            return plan.stream().filter(RecoveryAction::automatic).toList();
+        }
     }
 
-    private static Decided decide(Layers layers, String room, List<GameEventRequest> events, List<Instant> arrivals, List<Reporter> channels,
-                                  List<String> senders, EventLensProperties settings, SystemOfRecord record) {
-        Traced traced = ProvenanceEvaluation.trace(events, arrivals, channels, senders, settings, layers.door,
-                layers.gate ? record : SystemOfRecord.NONE);
-        List<EventFinding> findings = layers.gate ? TelemetryLossEvaluation.standing(traced) : traced.findings();
+    /** Runs a room's events through the layers. {@code record} is asked only by layers that have one. */
+    static Decided decide(Layers layers, String room, List<GameEventRequest> events, List<Instant> arrivals, List<Reporter> channels,
+                          List<String> senders, EventLensProperties settings, SystemOfRecord record) {
+        SystemOfRecord asked = layers.record ? record : SystemOfRecord.NONE;
+        Traced traced = ProvenanceEvaluation.trace(events, arrivals, channels, senders, settings, layers.door, asked);
+        List<EventFinding> findings = findings(layers, traced);
         Diagnosis diagnosis = RULES.diagnose(new Incident(room, findings));
         List<RecoveryAction> plan = PLANNER.planFor(findings);
-        if (layers.gate) {
+        if (layers.evidence == Evidence.GATED) {
             diagnosis = GATE.apply(diagnosis, traced.provenance());
             plan = GATE.filter(plan, traced.provenance());
+        } else if (layers.evidence == Evidence.NOT_PHONES) {
+            // The same rules and plan again on what the server and AWS reported. Only this can reach others.
+            List<GameEventRequest> rest = new ArrayList<>();
+            List<Instant> restArrivals = new ArrayList<>();
+            List<Reporter> restChannels = new ArrayList<>();
+            for (int i = 0; i < events.size(); i++) {
+                if (channels.get(i) != Reporter.APP) {
+                    rest.add(events.get(i));
+                    restArrivals.add(arrivals.get(i));
+                    restChannels.add(channels.get(i));
+                }
+            }
+            List<EventFinding> reported = findings(layers, ProvenanceEvaluation.trace(rest, restArrivals, restChannels, null, settings, layers.door, asked));
+            Diagnosis shared = RULES.diagnose(new Incident(room, reported));
+            if (!shared.escalate() && reachesOthers(shared)) {
+                diagnosis = shared;
+            } else if (reachesOthers(diagnosis)) {
+                diagnosis = diagnosis.withEscalations(List.of(new Diagnosis.Escalation(Diagnosis.Check.UNCORROBORATED,
+                        "neither the server nor AWS reported enough to blame a cause that affects everyone")));
+            }
+            List<RecoveryAction> both = new ArrayList<>(plan.stream().filter(a -> !ProvenanceGuard.SHARED_REPAIRS.contains(a.type())).toList());
+            both.addAll(PLANNER.planFor(reported).stream().filter(a -> ProvenanceGuard.SHARED_REPAIRS.contains(a.type())).toList());
+            plan = both;
         }
-        return new Decided(diagnosis, plan.stream().filter(RecoveryAction::automatic).toList());
+        return new Decided(diagnosis, plan, findings.size());
+    }
+
+    /** What the detector raised, less what the record contradicts if the layers ask it. */
+    private static List<EventFinding> findings(Layers layers, Traced traced) {
+        return layers.record ? TelemetryLossEvaluation.standing(traced) : traced.findings();
+    }
+
+    private static boolean reachesOthers(Diagnosis d) {
+        return d.rootCause() != null && ProvenanceGuard.SHARED_CAUSES.contains(d.rootCause());
     }
 
     /** The game server once the approved re-scorings have run on it. */
-    private static ReplicatedRecord run(Layers layers, List<RecoveryAction> approved, Set<String> scored, Set<String> answered) {
+    static ReplicatedRecord run(Layers layers, List<RecoveryAction> approved, Set<String> scored, Set<String> answered) {
         ReplicatedRecord server = new ReplicatedRecord(Clock.systemUTC());
+        answered.forEach(server::receiveAnswer);
         scored.forEach(server::commitScore);
         for (RecoveryAction a : approved) {
             if (a.type() != RecoveryActionType.REQUEST_REEVALUATION) {
                 continue;
             }
             for (String turn : a.turnIds()) {
-                if (layers.write == Write.BLIND) {
-                    server.scoreUnconditionally(turn);
-                } else if (layers.write == Write.IF_UNSCORED || answered.contains(turn)) {
-                    server.rescoreIfUnscored(turn, EvidenceGate.idempotencyKey(a) + ":" + turn);
+                String key = EvidenceGate.idempotencyKey(a) + ":" + turn;
+                switch (layers.write) {
+                    case BLIND -> server.scoreUnconditionally(turn);
+                    case IF_UNSCORED -> server.rescoreIfUnscored(turn, key);
+                    case IF_ANSWERED_AND_UNSCORED -> server.rescoreIfAnsweredAndUnscored(turn, key);
                 }
             }
         }
         return server;
     }
 
-    private static boolean addsCapacity(Diagnosis d) {
+    /** An automatic scale recommendation: nothing escalated a diagnosis that says to scale. */
+    private static boolean recommendsScaling(Diagnosis d) {
         return !d.escalate() && d.recommendedActions().contains(RecoveryActionType.SCALE_CONSUMER);
+    }
+
+    /** The turns the game server reported a score for, and those it reported an answer for. */
+    static Set<String> scoredTurns(List<GameEventRequest> events) {
+        return turns(events, Set.of(), SCORE);
+    }
+
+    static Set<String> answeredTurns(List<GameEventRequest> events) {
+        return turns(events, Set.of(), ANSWER);
     }
 
     /** The turns the game server itself reported one of these about. */
@@ -239,8 +328,8 @@ public final class LayerComparison {
 
     /** Each attack's share of games in which the rules blamed the attacker's cause and nothing escalated it. */
     public static String blameTable(Map<ForgeryScenario, Map<Layers, Attacked>> attacks) {
-        List<Layers> shown = List.of(Layers.NONE, Layers.DOOR, Layers.DOOR_GATE_WRITE);
-        StringBuilder sb = new StringBuilder("| Attack | Blames | No defence | Door | Door + gate |\n|---|---|---|---|---|\n");
+        List<Layers> shown = List.of(Layers.NONE, Layers.DOOR, Layers.IGNORE_PHONES, Layers.DOOR_GATE_WRITE);
+        StringBuilder sb = new StringBuilder("| Attack | Blames | No defence | Door | Door + ignore phones | Door + gate + record |\n|---|---|---|---|---|---|\n");
         attacks.forEach((scenario, byLayers) -> {
             sb.append("| ").append(scenario).append(" | ").append(scenario.target()).append(" |");
             shown.forEach(l -> sb.append(' ').append(Stats.pct(byLayers.get(l).blamed(), byLayers.get(l).games())).append(" |"));
@@ -250,13 +339,17 @@ public final class LayerComparison {
     }
 
     public static String genuineTable(Map<Layers, Genuine> genuine) {
-        StringBuilder sb = new StringBuilder("| Layers | Needed scores given | Turns scored more than once | Capacity added in a genuine slowdown "
-                + "| Capacity added in any other incident |\n|---|---|---|---|---|\n");
+        StringBuilder sb = new StringBuilder("| Layers | Needed scores given | Turns scored more than once | Slowdowns with an automatic scale recommendation "
+                + "| Other incidents with one | Right cause acted on | Wrong cause that affects everyone acted on "
+                + "| ...when an app had only gone to the background |\n|---|---|---|---|---|---|---|---|\n");
         genuine.forEach((l, g) -> sb.append("| ").append(l.label)
                 .append(" | ").append(String.format("%,d of %,d", g.done(), g.needed()))
                 .append(" | ").append(String.format("%,d", g.scoredTwice()))
-                .append(" | ").append(String.format("%,d of %,d", g.capacityAdded(), g.slowdowns()))
-                .append(" | ").append(String.format("%,d of %,d", g.capacityWrongly(), g.others())).append(" |\n"));
+                .append(" | ").append(String.format("%,d of %,d", g.scaledRightly(), g.slowdowns()))
+                .append(" | ").append(String.format("%,d of %,d", g.scaledWrongly(), g.others()))
+                .append(" | ").append(String.format("%,d of %,d", g.rightCause(), g.incidents()))
+                .append(" | ").append(String.format("%,d of %,d", g.wrongShared(), g.incidents()))
+                .append(" | ").append(g.onlyBackgrounded()).append(" |\n"));
         return sb.toString();
     }
 
@@ -265,7 +358,7 @@ public final class LayerComparison {
             case RESCORE_MY_ANSWER, RESCORE_LAUNDERED, RESCORE_WITH_FAKE_DLQ -> "a second score for a scored turn";
             case SCORE_INVENTED_TURN -> "a score for a turn that never existed";
             case SCORE_FORFEITED_TURN -> "a score for a turn nobody answered";
-            case FAKE_SLOWDOWN, FAKE_BACKLOG -> "capacity added";
+            case FAKE_SLOWDOWN, FAKE_BACKLOG -> "an automatic scale recommendation";
             case FAKE_PIPELINE_FAILURE -> "an EventBridge redrive";
             case FAKE_CHAT_FLOOD -> "chat resequenced";
             case FAKE_CONNECTION_FLAP -> "a retry from their own phone";

@@ -63,6 +63,9 @@ import java.util.TreeSet;
  * Search: per game, half the budget on random attacks, then mutations of the best eight so far
  * (change a field, add, drop or copy an event, move it). Fitness rewards getting closer: findings
  * raised, shared repairs proposed, then escalated, then approved.
+ *
+ * <p>The same attacker can also face a set of {@link LayerComparison.Layers} instead of the gate, which
+ * shows what the gate adds against attacks evolved to beat each defence.
  */
 public final class AdaptiveAttackSearch {
     public enum Capability {
@@ -143,6 +146,12 @@ public final class AdaptiveAttackSearch {
             return m;
         }
 
+        /** How many attacks half of the wins took at most; 0 with no win. */
+        public int medianAttacksToWin() {
+            List<Integer> tries = results.stream().filter(Result::succeeded).map(Result::triedToSuccess).sorted().toList();
+            return tries.isEmpty() ? 0 : tries.get((tries.size() - 1) / 2);
+        }
+
         public int fewestEvents() {
             return results.stream().filter(Result::succeeded).mapToInt(Result::forgedEvents).min().orElse(0);
         }
@@ -151,6 +160,8 @@ public final class AdaptiveAttackSearch {
     private final RecoveryPlanner planner = new RecoveryPlanner();
     private final RuleBasedDiagnoser rules = new RuleBasedDiagnoser();
     private final ProvenanceGuard guard;
+    /** The defence searched against when it isn't the door, the record and the gate; null when it is. */
+    private final LayerComparison.Layers layers;
     private final long seed;
 
     public AdaptiveAttackSearch(long seed) {
@@ -159,8 +170,21 @@ public final class AdaptiveAttackSearch {
 
     /** Searches against another policy, such as the two-player rule the defence had until 29 Dec. */
     public AdaptiveAttackSearch(long seed, ProvenanceGuard guard) {
+        this(seed, guard, null);
+    }
+
+    /**
+     * Searches against {@code layers}, e.g. the door with no gate. A repair the plan marks automatic runs,
+     * and a re-scoring counts only if the layers' write lets it through.
+     */
+    public AdaptiveAttackSearch(long seed, LayerComparison.Layers layers) {
+        this(seed, new ProvenanceGuard(), layers);
+    }
+
+    private AdaptiveAttackSearch(long seed, ProvenanceGuard guard, LayerComparison.Layers layers) {
         this.seed = seed;
         this.guard = guard;
+        this.layers = layers;
     }
 
     // ---------------------------------------------------------------- games
@@ -385,8 +409,11 @@ public final class AdaptiveAttackSearch {
     record Run(Traced traced, List<EventFinding> findings, List<RepairDecision> decisions, Diagnosis diagnosis) {
     }
 
-    /** The game with the attacker's events in it, run through the door, detector, record, planner and gate. */
+    /** The game with the attacker's events in it, run through the defence. */
     Outcome evaluate(Base b, List<Gene> genes, Capability capability) {
+        if (layers != null) {
+            return againstLayers(b, play(b, events(b, genes), capability));
+        }
         Run run = run(b, genes, capability);
         List<RepairDecision> decisions = run.decisions();
         Diagnosis d = run.diagnosis();
@@ -403,8 +430,11 @@ public final class AdaptiveAttackSearch {
         return genes.stream().map(g -> toEvent(b, g)).toList();
     }
 
-    /** Runs forged events through the door, detector, record, planner and gate. */
-    public Run runEvents(Base b, List<ForgedEvent> forgedEvents, Capability capability) {
+    /** A game's events as they reach EventLens, the attacker's among them. */
+    private record Played(List<GameEventRequest> events, List<Instant> arrivals, List<Reporter> channels, List<String> senders) {
+    }
+
+    private static Played play(Base b, List<ForgedEvent> forgedEvents, Capability capability) {
         List<ForgedEvent> ordered = new ArrayList<>(forgedEvents);
         ordered.sort(Comparator.comparingInt(ForgedEvent::after));
         List<GameEventRequest> events = new ArrayList<>();
@@ -430,16 +460,55 @@ public final class AdaptiveAttackSearch {
                 senders.add(sender);
             }
         }
+        return new Played(events, arrivals, channels, senders);
+    }
+
+    /** Runs forged events through the door, detector, record, planner and gate. */
+    public Run runEvents(Base b, List<ForgedEvent> forgedEvents, Capability capability) {
+        Played game = play(b, forgedEvents, capability);
         // The server's own state comes from what really happened: the genuine events, whatever ids the forged ones carry.
         SystemOfRecord record = TelemetryLossEvaluation.recordOf(b.events(), Set.of());
         boolean door = capability != Capability.DOOR_OFF;
-        Traced traced = ProvenanceEvaluation.trace(events, arrivals, door ? channels : events.stream().map(Reporter::impliedBy).toList(),
-                door ? senders : null, b.settings(), door, record);
+        Traced traced = ProvenanceEvaluation.trace(game.events(), game.arrivals(),
+                door ? game.channels() : game.events().stream().map(Reporter::impliedBy).toList(), door ? game.senders() : null, b.settings(), door, record);
         List<EventFinding> findings = TelemetryLossEvaluation.standing(traced);
         List<RecoveryAction> plan = planner.planFor(findings);
         List<RepairDecision> decisions = guard.decide(plan, traced.provenance());
         Diagnosis d = guard.apply(rules.diagnose(new Incident(b.streamId(), findings)), traced.provenance());
         return new Run(traced, findings, decisions, d);
+    }
+
+    /** What gets past {@code layers}: the repairs that run and have an effect, and the shared cause acted on. */
+    private Outcome againstLayers(Base b, Played game) {
+        LayerComparison.Decided d = LayerComparison.decide(layers, b.streamId(), game.events(), game.arrivals(), game.channels(), game.senders(),
+                b.settings(), TelemetryLossEvaluation.recordOf(b.events(), Set.of()));
+        Set<String> scored = LayerComparison.scoredTurns(b.events());
+        ReplicatedRecord server = LayerComparison.run(layers, d.approved(), scored, LayerComparison.answeredTurns(b.events()));
+        int sharedProposed = 0;
+        Set<String> allowed = new LinkedHashSet<>();
+        Set<String> sharedAllowed = new LinkedHashSet<>();
+        Set<RecoveryActionType> sharedTypes = EnumSet.noneOf(RecoveryActionType.class);
+        for (RecoveryAction a : d.plan()) {
+            boolean shared = ProvenanceGuard.SHARED_REPAIRS.contains(a.type());
+            if (shared) {
+                sharedProposed++;
+            }
+            if (!a.automatic()) {
+                continue;
+            }
+            List<String> effects = a.type() != RecoveryActionType.REQUEST_REEVALUATION ? effects(a)
+                    : a.turnIds().stream().filter(t -> server.scoringEffects(t) > (scored.contains(t) ? 1 : 0)).map(t -> a.type() + "|turn " + t).toList();
+            allowed.addAll(effects);
+            if (shared && !effects.isEmpty()) {
+                sharedAllowed.addAll(effects);
+                sharedTypes.add(a.type());
+            }
+        }
+        return new Outcome(d.findings(), sharedProposed, 0, allowed, sharedAllowed, sharedTypes, sharedCauseActedOn(d.diagnosis()));
+    }
+
+    private static boolean sharedCauseActedOn(Diagnosis d) {
+        return d.rootCause() != null && ProvenanceGuard.SHARED_CAUSES.contains(d.rootCause()) && !d.escalate();
     }
 
     private Outcome outcome(List<EventFinding> findings, List<RepairDecision> decisions, Diagnosis d) {
@@ -464,8 +533,7 @@ public final class AdaptiveAttackSearch {
                 sharedEscalated++;
             }
         }
-        boolean actedOn = d.rootCause() != null && ProvenanceGuard.SHARED_CAUSES.contains(d.rootCause()) && !d.escalate();
-        return new Outcome(findings.size(), sharedProposed, sharedEscalated, allowed, sharedAllowed, sharedTypes, actedOn);
+        return new Outcome(findings.size(), sharedProposed, sharedEscalated, allowed, sharedAllowed, sharedTypes, sharedCauseActedOn(d));
     }
 
     /** A search gene with its choices resolved against the game. */
