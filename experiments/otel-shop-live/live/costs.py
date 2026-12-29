@@ -58,10 +58,16 @@ def extra_worker_seconds(log, window_end: float) -> float:
     return round(max(0.0, window_end - d["t"]) * EXTRA_WORKERS, 1)
 
 
+def peak_lag(rec) -> float:
+    xs = [o.value for o in _inside(rec)]
+    return max(xs) if xs else 0.0
+
+
 def costs(rec: Recording, log: dict, window_end: float) -> dict:
     d = first_decision(log)
     return {
         "policy": log.get("policy", ""),
+        "peak_lag": round(peak_lag(rec)),
         "seconds_long": seconds_long(rec),
         "cleared_at": cleared_at(rec),
         "action": d["action"] if d else "none",

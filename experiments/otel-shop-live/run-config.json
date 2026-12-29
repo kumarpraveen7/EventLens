@@ -1,8 +1,9 @@
 {
-  "policies": ["never", "at_once"],
-  "cases": ["d30", "persist"],
+  "policies": ["never"],
+  "cases": ["d30", "d60", "d120", "persist"],
   "loads": ["busy"],
-  "strengths": [150, 400, 900],
+  "strengths": [400],
   "runs": 1,
-  "note": "strength sweep to set the fault; not counted"
+  "lag_threshold": 1000,
+  "note": "find the backlog shape and set threshold; not counted"
 }

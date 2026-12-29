@@ -46,7 +46,7 @@ T0=$(date +%s)
 echo "fault on (kafkaQueueProblems=$STRENGTH) for ${DUR}s; policy $POLICY watching"
 flag kafkaQueueProblems "$STRENGTH"
 REPAIR="${COMPOSE[*]} --profile scaled up -d --no-deps fraud-worker"
-PYTHONPATH="" python3 "$HERE/live/controller.py" --policy "$POLICY" --metrics "$OUT/metrics.json" \
+LAG_THRESHOLD="${LAG_THRESHOLD:-1000}" PYTHONPATH="" python3 "$HERE/live/controller.py" --policy "$POLICY" --metrics "$OUT/metrics.json" \
   --fault-start "$T0" --until $((T0 + WATCH)) --out "$OUT/decisions.json" --repair "$REPAIR" &
 CTRL=$!
 sleep "$DUR"; [ "$CASE" = persist ] || flag kafkaQueueProblems off

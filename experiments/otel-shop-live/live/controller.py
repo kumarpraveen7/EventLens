@@ -28,6 +28,10 @@ from otelshop import normalize as N
 from otelshop.model import Channel, Observation, RecordSample, Recording, TARGET_GROUP
 import fixed_gate
 from recheck import wait as queue_wait
+from otelshop import policies as P
+
+if os.environ.get("LAG_THRESHOLD"):
+    P.LAG_THRESHOLD = int(os.environ["LAG_THRESHOLD"])
 
 LAG = "kafka.consumer_group.lag"
 OFFSET = "kafka.consumer_group.offset"      # committed offset = the record of work done
