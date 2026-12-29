@@ -40,9 +40,24 @@ execution counts independent. The request-key constraint is scoped to the room's
 
 The original hand-built attack suite was written by the project author. A search-based attacker
 then found five additional attack patterns that were not in that suite. Those cases were fixed and
-retained as regression tests. Two colluding players can still influence a shared-cause diagnosis,
-but the gate does not authorise a repair that affects other players on that evidence alone.
-Independent red-team review remains an open validation step.
+retained as regression tests. Two colluding players could still get a shared cause blamed, because
+the same claim from two players counted as corroboration, though no repair affecting other players
+was authorised on it. Independent red-team review remains an open validation step.
+
+## Comparing the gate with what works without it
+
+Until 29 Dec, the gate was compared with no defence, with sanitising the telemetry and with weaker
+versions of itself, but never with its own simpler layers: the door, and a game server that refuses
+to score a turn twice. On the original nine attacks, those two alone leave the attacker the same two
+repairs as the gate does.
+What the gate adds lies elsewhere: a faked slowdown that gets capacity added, false causes acted
+on, and scores for turns that never had an answer. Two attacks were added for the last of these, and
+results are now counted by the effect an attack has, not only by what was approved
+([evidence-gate.md §6.8](evidence-gate.md#68-what-each-layer-stops-by-itself)).
+
+The same day, the two-player rule was dropped. No genuine simulated incident had ever needed it, and
+two colluding accounts could meet it. A cause or repair that affects everyone now needs evidence
+from the server or AWS.
 
 ## Reproducibility and research scope
 

@@ -31,7 +31,8 @@ separates the general principles from the four inputs supplied by a domain.
 
 For each proposed repair, EventLens checks provenance and completeness, requires corroboration
 appropriate to the repair's scope, and consults an authoritative record when safety depends on
-whether an effect has already happened.
+whether an effect has already happened. A repair that reaches other players or shared infrastructure
+needs evidence from the server or AWS; players agreeing with each other never replaces it.
 
 The record returns `APPLIED`, `NOT_APPLIED` or `UNKNOWN`. A `NOT_APPLIED` answer counts only when its
 watermark covers the relevant committed history. A stale replica, timeout, unavailable record or
@@ -54,24 +55,31 @@ research documents. These are headline results, not claims of production perform
 - **300 genuine simulated incidents:** with 10% telemetry loss, a telemetry-only guard approved
   524 unsafe re-scorings; the evidence gate approved none. Without an authoritative record, needed
   re-scorings were held for a person; with the simulated record, they were automated.
-- **Ten-seed comparison:** against an AIOpsShield-inspired masking baseline, the gate reduced
-  attacker-approved repairs (77.8% to 22.2%) and increased correct-cause decisions (69.3% to 80.9%).
-  The remaining 22.2% are lies about the attacker's own phone, whose repair reaches only that phone.
-  The backgrounded-app diagnosis rate was equal (63.4%). This is an inspired baseline, not a
-  reproduction of AIOpsShield.
+- **What the gate adds to simpler defences (ten seeds):** checking who sent each event and refusing
+  to score a turn twice already leave an attacker only 2 of the 9 original repairs, the same two as
+  with the gate. Both reach only the attacker's own phone. The gate is needed for what those checks
+  can't see. If adding capacity were automatic, two backdated screen reports from one phone would
+  trigger it in all 1,000 games without the gate and in none with it, and genuine slowdowns would
+  get it as often (406 of 591 with the gate, 403 without). This part is modelled: the running plan
+  leaves capacity to a person. For re-scoring alone, a stricter conditional write does as well as
+  the gate ([§6.8](docs/evidence-gate.md#68-what-each-layer-stops-by-itself)).
+- **Against an AIOpsShield-inspired masking baseline (ten seeds):** masking stopped none of the nine
+  attacks. With the simulated record, the rules acted on a right cause in 80.9% of genuine incidents,
+  against 69.3% with masking. Backgrounded-app diagnosis was equal (63.4%). This is an inspired
+  baseline, not a reproduction of AIOpsShield.
 - **PostgreSQL 16 testbed:** across five seeds and 1,000 turns, a telemetry-only guard approved all
   514 re-scorings of turns already scored; a plain yes/no replica guard approved 212. The
-  watermark-aware gate approved none. The testbed also checks concurrent execution and duplicate
-  delivery.
+  watermark-aware gate approved none. Run through `rescoreIfUnscored`, none of these approvals scored
+  a turn twice, with or without the gate. What that operation can't refuse is a score for a turn that
+  should have none: without the gate all 200 such claims got one, and with it none did. The testbed
+  also checks concurrent execution and duplicate delivery.
 - **Search-based attacker:** up to 100,000 attempts per setting found five attack patterns absent
-  from the initial hand-built suite. Those patterns were fixed and retained as tests. After the
-  fixes, and with the provenance door on, an attacker using one player's own app won none of 100
-  healthy games (95% CI 0–3.7%) and none of 100 genuine incidents. Two colluding
-  players can still influence a shared-cause diagnosis, but no repair affecting other players is
-  authorised.
+  from the initial hand-built suite. Those patterns were fixed and retained as tests. With the
+  provenance door on, neither one player's app nor two colluding players then won any of 1,000
+  healthy games or 1,000 genuine incidents, on ten seeds that played no part in the fixes
+  (95% CI 0–0.4%).
 
-The gate does not outperform the masking baseline on every measure: backgrounded-app diagnosis is
-equal in this comparison. Full results are in [docs/forgery.md](docs/forgery.md) and
+Full results are in [docs/forgery.md](docs/forgery.md) and
 [docs/evidence-gate.md](docs/evidence-gate.md).
 
 ## Run it
@@ -117,6 +125,8 @@ PostgreSQL 16 runner and attaches commit-specific reports.
   pausing replay. It is not a production workload or the original game backend.
 - `PostgresRecord` and `PostgresGameServer` are not configured in the running application, and the
   PostgreSQL driver is a test dependency only.
+- A fault that only players' apps report, however many of them, always waits for a person. The
+  simulated incidents contain none, so how often that would matter is not measured.
 - The search-based attacker result assumes the provenance door is on, so that each event is tied to
   the channel and player that sent it. The door is opt-in. With it off, the attacker won all 100
   healthy games ([forgery.md §11](docs/forgery.md)).
