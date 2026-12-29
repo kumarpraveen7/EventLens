@@ -1,9 +1,9 @@
 {
-  "policies": ["never"],
+  "policies": ["never", "at_once", "wait60", "gate"],
   "cases": ["d30", "d60", "d120", "persist"],
-  "loads": ["busy"],
-  "strengths": [400],
-  "runs": 1,
+  "loads": ["busy", "quiet"],
+  "strengths": [700],
+  "runs": 5,
   "lag_threshold": 1000,
-  "note": "find the backlog shape and set threshold; not counted"
+  "note": "counted runs"
 }
