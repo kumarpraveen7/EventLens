@@ -27,7 +27,8 @@ With ten runs, 10 of 10 means a true rate of at least 69%, and 9 of 10 means 55%
 - **No rule both repaired real slow clicks and refused fake ones.** Believing browsers
   repairs both. Ignoring them misses the real fault. The gate sends both to a person.
 - **What the gate adds over ignoring clients:** a person hears about the real fault, and a
-  queue that clears by itself is left alone. **What it costs:** fakes reach that person
+  queue that clears by itself is left alone (though plain waiting does that too, see below).
+  **What it costs:** fakes reach that person
   too, it acts later on a real slow queue (median 69 seconds after the fault, against 29),
   and it missed one.
 
@@ -36,13 +37,15 @@ With ten runs, 10 of 10 means a true rate of at least 69%, and 9 of 10 means 55%
 239 of 240 decisions matched [PREDICTIONS.md](PREDICTIONS.md). The one that didn't is
 the missed slow queue in run 1, where the queue reached 55,009 messages. The gate compares
 Kafka's progress with the group's early pace, and a quiet start can leave it nothing to
-compare with. We have not confirmed that this is what happened in run 1. The rule was not
-changed afterwards.
+compare with. The recording confirms it: in run 1 nothing was processed in the first 30
+seconds ([follow-up](../otel-shop-followup/README.md)). The rule was not changed.
 
 ## What it doesn't show
 
-- The gate's help with `queue_blip` comes from waiting and checking progress. A plain "wait
-  30 seconds" rule might do as well. We didn't test one.
+- **That the gate is needed for queues.** Afterwards we checked plain waiting on the same
+  recordings. Waiting 60 seconds left every self-clearing queue alone and repaired all ten
+  slow ones, so it did at least as well as the gate
+  ([follow-up](../otel-shop-followup/README.md)).
 - These are decisions on recordings. Workers were never added, so the harm of a wrong
   repair wasn't measured. Switching the slow feature off was really done, and clicks went
   back to normal in all ten runs.
