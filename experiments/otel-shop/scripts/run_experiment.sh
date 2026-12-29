@@ -33,6 +33,8 @@ for C in $CASES; do
   echo "== run $RUN, case $C"
   export RECORDINGS_HOST_DIR="$HERE/recordings/$C"
   rm -rf "$RECORDINGS_HOST_DIR"; mkdir -p "$RECORDINGS_HOST_DIR"
+  # The demo saves its faults to this file, so put it back or the last case leaks in.
+  git -C "$DEMO_DIR" checkout -q -- src/flagd
   "${COMPOSE[@]}" up -d --quiet-pull > up.log 2>&1 || { tail -30 up.log; exit 1; }
   sleep "$WARMUP"
   flag webInteractionSlowdown "$HEALTHY"

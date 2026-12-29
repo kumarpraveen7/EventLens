@@ -1,6 +1,9 @@
 # A second app: predictions
 
-Written before the first measured run, and kept as written. Results go in `RESULTS.md`.
+Written before the ten measured runs, and kept as written. An earlier single run had
+already shown `quiet`, `slow_queue` and `fake_queue` for the queue repair; nothing had been
+seen for clicks or for `queue_blip`. One trial run came after this page. It fixed a fault
+that carried over between cases. No rule or threshold changed, and the trial isn't counted. Results go in `RESULTS.md`.
 
 We take the OpenTelemetry demo shop, release 3.2.0, and give it two automatic repairs that
 affect every shopper: add queue workers when the queue is long, and switch a feature off

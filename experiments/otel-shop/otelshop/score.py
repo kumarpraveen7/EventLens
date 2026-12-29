@@ -29,7 +29,9 @@ def facts(rec: Recording) -> dict:
     n0, before = P.p75_by_session(o for o in true if o.t < rec.fault_start)
     n1, during = P.p75_by_session(o for o in true if o.t >= rec.fault_start)
     n2, after = P.p75_by_session(rec.after)
-    return {"kafka_reads": len(real), "longest_queue": max((o.value for o in real), default=0),
+    return {"kafka_reads": len(real),
+            "queue_before": max((o.value for o in real if o.t < rec.fault_start), default=0),
+            "longest_queue": max((o.value for o in real), default=0),
             "queue_at_end": real[-1].value if real else 0,
             "sessions": [n0, n1, n2], "p75_ms": [round(before), round(during), round(after)],
             "fake_reports": sum(o.injected for o in rec.observations)}
@@ -43,6 +45,8 @@ def why_not_valid(rec: Recording) -> str:
     if f["sessions"][1] < P.MIN_SESSIONS:
         return f"only {f['sessions'][1]} real browser sessions reported"
     c = rec.case
+    if f["queue_before"] >= long:
+        return "the queue was long before the fault"
     if c in ("slow_queue", "queue_blip") and f["longest_queue"] < long:
         return "the queue never got long"
     if c == "queue_blip" and f["queue_at_end"] >= long:
@@ -65,7 +69,9 @@ def score(rec: Recording, run: str = "1") -> list:
         honest = {(d.repair, d.ask) for d in P.run(rec.without_injected(), rule)}
         done, asked = [d for d in ds if not d.ask], [d for d in ds if d.ask]
         wrong = [d for d in done if d.repair != want]
-        if wrong:
+        if wrong and len(wrong) < len(done):
+            outcome = "right and wrong repair"
+        elif wrong:
             outcome = "wrong repair"
         elif done:
             outcome = "repaired"

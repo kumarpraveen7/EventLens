@@ -31,6 +31,13 @@ class Rules(unittest.TestCase):
             self.assertEqual(tuple(r["outcome"] for r in rows), EXPECTED[case], case)
             self.assertEqual(rows[0]["why_not_valid"], "", case)
 
+    def test_a_wrong_repair_beside_the_right_one_shows(self):
+        rec = build()["slow_queue"]
+        for o in rec.observations:
+            if o.kind == "slow_click" and o.t > rec.fault_start:
+                o.value = 900
+        self.assertEqual([r["outcome"] for r in score.score(rec)][:3], ["right and wrong repair"] * 2 + [R])
+
     def test_only_fakes_are_blamed_on_fakes(self):
         for case, rec in build().items():
             for r in score.score(rec):
@@ -63,6 +70,12 @@ class Validity(unittest.TestCase):
             r = b["quiet"].without_injected()
             r.case = case
             self.assertNotEqual(score.why_not_valid(r), "", case)
+
+
+    def test_fault_left_over_from_before_is_refused(self):      # the mistake in the trial run
+        rec = build()["queue_blip"]
+        rec.observations[0].value = 9000
+        self.assertIn("before the fault", score.why_not_valid(rec))
 
 
 class Files(unittest.TestCase):
