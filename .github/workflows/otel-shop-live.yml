@@ -3,13 +3,13 @@
 name: otel-shop-live
 
 on:
-  workflow_dispatch:
-    inputs:
-      policies: { description: "space list", default: "never at_once wait60 gate" }
-      cases:    { description: "d30 d60 d120 persist", default: "d30 d60 d120 persist" }
-      loads:    { description: "quiet busy", default: "quiet busy" }
-      runs:     { description: "runs per case", default: "5" }
-      strength: { description: "kafkaQueueProblems value", default: "20" }
+  # A run starts only when run-config.json changes, so editing code never launches the
+  # ~160-case matrix by accident. run-config.json holds the matrix and strength.
+  push:
+    paths:
+      - "experiments/otel-shop-live/run-config.json"
+      - ".github/workflows/otel-shop-live.yml"
+  workflow_dispatch: {}
 
 permissions:
   contents: read
@@ -23,6 +23,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       triples: ${{ steps.m.outputs.triples }}
+      runs: ${{ steps.m.outputs.runs }}
+      strength: ${{ steps.m.outputs.strength }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -31,14 +33,16 @@ jobs:
         working-directory: experiments/otel-shop-live
         run: python3 -m unittest discover -s tests
       - id: m
+        working-directory: experiments/otel-shop-live
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import json, os
-          pol = "${{ github.event.inputs.policies }}".split()
-          cas = "${{ github.event.inputs.cases }}".split()
-          lod = "${{ github.event.inputs.loads }}".split()
-          t = [{"policy": p, "case": c, "load": l} for c in cas for l in lod for p in pol]
+          import json
+          c = json.load(open("run-config.json"))
+          t = [{"policy": p, "case": ca, "load": l}
+               for ca in c["cases"] for l in c["loads"] for p in c["policies"]]
           print("triples=" + json.dumps(t))
+          print("runs=" + str(c["runs"]))
+          print("strength=" + str(c["strength"]))
           PY
 
   run:
@@ -62,8 +66,8 @@ jobs:
           POLICY: ${{ matrix.t.policy }}
           CASE: ${{ matrix.t.case }}
           LOAD: ${{ matrix.t.load }}
-          STRENGTH: ${{ github.event.inputs.strength }}
-          RUNS: ${{ github.event.inputs.runs }}
+          STRENGTH: ${{ needs.setup.outputs.strength }}
+          RUNS: ${{ needs.setup.outputs.runs }}
         run: for r in $(seq 1 "$RUNS"); do RUN=$r bash scripts/run_live.sh; done
       - run: python3 measure.py one
       - if: always()

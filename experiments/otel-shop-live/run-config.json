@@ -1,0 +1,8 @@
+{
+  "policies": ["never", "at_once"],
+  "cases": ["d30", "persist"],
+  "loads": ["busy"],
+  "runs": 1,
+  "strength": 20,
+  "note": "trial to set the fault strength; not counted"
+}
