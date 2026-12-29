@@ -1,0 +1,72 @@
+# Second-app validation: run EventLens's evidence-gate claim against the OpenTelemetry
+# demo (Astronomy Shop), on a free public-repo runner, so anyone can reproduce the table.
+#
+# Manual trigger only (the repo owner runs it). It stands the demo up with Compose,
+# records each scenario, scores every defence policy, and publishes the table.
+name: otel-shop-validation
+
+on:
+  workflow_dispatch:
+    inputs:
+      scenarios:
+        description: "space-separated scenarios"
+        default: "quiet forged_lag genuine_backlog browser_slowdown"
+      warmup:
+        description: "seconds to warm up each scenario"
+        default: "90"
+      duration:
+        description: "seconds to capture each scenario"
+        default: "120"
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest          # public repo: 4 vCPU, 16 GB RAM, free
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc || true
+          docker system prune -af || true
+          df -h /
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run the experiment
+        working-directory: experiments/otel-shop
+        env:
+          SCENARIOS: ${{ github.event.inputs.scenarios }}
+          WARMUP: ${{ github.event.inputs.warmup }}
+          DURATION: ${{ github.event.inputs.duration }}
+        run: bash scripts/run_experiment.sh
+
+      - name: Publish the table to the run summary
+        if: always()
+        working-directory: experiments/otel-shop
+        run: |
+          if [ -f results/table.md ]; then
+            { echo "## Second-app validation results"; echo; cat results/table.md; } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No table produced; see logs and artifacts." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload results and recordings
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: otel-shop-results
+          path: |
+            experiments/otel-shop/results/
+            experiments/otel-shop/recordings/
+          retention-days: 14
+
+      - name: Unit tests for the scoring logic
+        if: always()
+        working-directory: experiments/otel-shop
+        run: python -m unittest discover -s tests -p 'test_*.py'
