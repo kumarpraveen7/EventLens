@@ -58,15 +58,28 @@ Envoy route, generated from the pinned template by `overlays/patch_envoy.py`.
 Verified in this repo, no Docker needed (`python -m unittest discover -s tests`):
 - the four policies behave as specified on every scenario (13 tests);
 - the normaliser parses real collector output and reads the `report.entry` channel;
-- the recorder config loads and tags a forged public report `public` (checked against the
-  pinned collector binary);
+- the recorder config loads and tags a forged public report `public` (checked against
+  collector-contrib 0.166.0, the version the demo pins at this tag);
 - the Envoy patch rewrites exactly one route and adds one cluster.
 
 Verified only by the **GitHub Actions run** (needs Docker; this repo's authoring
 environment has none): the full stack under load, the live `kafkametrics`/offset scrapes,
-and the real genuine-fault recordings. Run it from the Actions tab
-(`otel-shop-validation`, manual trigger) on the public repo; the table is posted to the
-run summary and uploaded as an artifact.
+and the real genuine-fault recordings. It runs on every
+pull request that touches this folder, and from the Actions tab once the workflow is on
+`main`; the table is posted to the run summary and uploaded as an artifact.
+
+## Limits to know before reading a result
+
+- **No result exists until that run succeeds.** The reference table below is built from
+  scenarios written by hand to exercise the policies, so it shows that the code follows
+  its specification. It is not evidence about the shop.
+- **Nothing is really scaled.** The scorer reports what each policy *would* do. The
+  demo's `orders` topic is also left at Kafka's default partition count, so extra
+  consumers in one group might not help until that is raised.
+- **The gate may miss the genuine fault.** It compares committed-offset progress with an
+  early baseline. At the demo's low default load that baseline can be zero, which gives
+  UNKNOWN and no scale-up. If the run shows this, it is a finding about the gate.
+- **The transient spike is not in the default run**; `SCENARIOS` can add it.
 
 ## Run it
 

@@ -1,8 +1,9 @@
 # Validation on an independent application (draft section)
 
-*Draft for the paper. Numbers in the results table come from the GitHub Actions run
-(`otel-shop-validation`); the behaviour of each defence is pinned by the unit tests and
-illustrated by the synthetic reference table in the README. State the run's date, the
+*Draft for the paper. **The experiment has not produced a result yet.** What follows are
+predictions, written before the first run of the full shop. They come from how the
+policies are defined and from hand-written scenarios, not from measurements. Replace them
+with what the `otel-shop-validation` run shows, including where it disagrees. State the run's date, the
 runner, and the pinned demo commit (`pin.env`) when you cite figures.*
 
 ## Setup
@@ -39,9 +40,9 @@ write. The door is realised by provenance of channel, which a sender cannot forg
 services reach the collector directly, while the public ingress is routed to a recorder
 collector that tags every report `inside` or `public` (one generated Envoy route).
 
-## Findings
+## Predictions (before any run)
 
-The headline result is **not** that the gate is needed to stop the attack. A forged lag
+We do **not** expect that the gate is needed to stop the attack. A forged lag
 metric must arrive on the public channel, and the **door alone** rejects it, because an
 infrastructure lag metric cannot legitimately come from a public sender. "Ignore client
 reports" rejects it too. For a lag-only controller the door and ignore-clients therefore
@@ -51,8 +52,8 @@ distrusting clients adds nothing.
 The gate's distinct contribution is **precision, not reach**. It is the only policy that
 **withholds** a scale-up on a signal that is real-looking but uncorroborated — a
 one-scrape lag blip (a rebalance), or an inside reading the record does not back up. On a
-genuine, sustained, record-corroborated backlog every defence scales; the gate does not
-sacrifice a true positive to gain this. The gate never scales where ignore-clients would
+genuine, sustained, record-corroborated backlog we expect every defence to
+scale, though the gate may miss it if the group's early progress is too low to compare with. The gate never scales where ignore-clients would
 not, so its value is avoiding wrong scale-ups, not enabling additional right ones — and
 that value appears only when the domain **has a record** for the claimed problem. For a
 browser-only interaction slowdown, which no infrastructure record can corroborate, no
@@ -63,13 +64,16 @@ The door and ignore-clients separate only under a controller also wired to a
 the door (a client may legitimately report its own latency) but is rejected by
 ignore-clients and by the gate. `run.py reference --all` reports that variant.
 
-## What this does and does not show
+## What a successful run would and would not show
 
-It shows the evidence-gate **principle** transfers to a second, independent application:
+It would show that the evidence-gate **principle** can be applied to a second, independent application:
 provenance by channel, corroboration from beyond the claimant, and an application record
 with UNKNOWN that never authorises are all expressible for the shop, and they change what
-an automatic scaling controller does under forged and uncorroborated signals. It does
+an automatic scaling controller does under forged and uncorroborated signals. It would
 **not** show a domain-neutral core: the four inputs are supplied for the shop by a
 separate small checker, not by refactoring EventLens behind an interface. And it is
 candid about the limit above — for the forged-lag attack the gate is not what stops it;
 the sender check is.
+
+Policies are scored on recordings: no consumer is really added, so it would not show what
+a wrong scale-up costs the shop.

@@ -1,11 +1,16 @@
 # Second-app validation: run EventLens's evidence-gate claim against the OpenTelemetry
 # demo (Astronomy Shop), on a free public-repo runner, so anyone can reproduce the table.
 #
-# Manual trigger only (the repo owner runs it). It stands the demo up with Compose,
+# Runs on pull requests that touch the experiment, and by hand once it is on main
+# (GitHub offers the manual button only for workflows on the default branch). It stands the demo up with Compose,
 # records each scenario, scores every defence policy, and publishes the table.
 name: otel-shop-validation
 
 on:
+  pull_request:
+    paths:
+      - "experiments/otel-shop/**"
+      - ".github/workflows/otel-shop-validation.yml"
   workflow_dispatch:
     inputs:
       scenarios:

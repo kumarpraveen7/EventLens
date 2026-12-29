@@ -20,7 +20,8 @@ def _req(url, data=None):
                                headers={"Content-Type": "application/json"},
                                method="POST" if data else "GET")
     with urllib.request.urlopen(r, timeout=15) as resp:
-        return json.loads(resp.read().decode())
+        text = resp.read().decode()
+        return json.loads(text) if text.strip().startswith("{") else {}
 
 
 def main():

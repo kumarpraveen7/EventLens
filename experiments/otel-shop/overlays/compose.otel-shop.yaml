@@ -18,6 +18,7 @@ services:
   otel-recorder:
     image: ${COLLECTOR_CONTRIB_IMAGE}
     container_name: otel-recorder
+    user: "0:0"          # as the demo runs its collector; needed to write ./recordings
     command:
       - "--config=/etc/recorder-collector.yml"
     volumes:

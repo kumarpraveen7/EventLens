@@ -39,6 +39,7 @@ python3 overlays/patch_envoy.py \
 
 # .env.override lets us set the recorder knobs without editing the demo's .env.
 cat > "$DEMO_DIR/.env.override" <<EOF
+DEMO_VERSION=$DEMO_TAG
 RECORDER_PUBLIC_PORT=4328
 OTEL_RECORDER_HOST=otel-recorder
 EOF
