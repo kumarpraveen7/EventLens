@@ -46,7 +46,7 @@ jobs:
         run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
-      - run: pip install -q playwright==1.55.0 && playwright install --with-deps chromium > /dev/null
+      - run: pip install -q playwright==1.66.1 && playwright install --with-deps chromium > /dev/null
       - run: bash scripts/run_experiment.sh
         env: { RUN: "${{ matrix.run }}" }
       - if: always()
