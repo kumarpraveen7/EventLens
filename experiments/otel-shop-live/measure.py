@@ -22,7 +22,7 @@ if os.environ.get("LAG_THRESHOLD"):
     P.LAG_THRESHOLD = int(os.environ["LAG_THRESHOLD"])
 
 FIELDS = ["run", "case", "load", "strength", "policy", "counted", "problem", "peak_waiting",
-          "end_waiting", "seconds_long", "cleared_at", "worst_wait_s", "still_waiting_at_end",
+          "end_waiting", "seconds_long", "cleared_at",
           "arriving_per_s", "handled_per_s", "workers_end", "action", "decision_at",
           "extra_worker_seconds"]
 READS = ["run", "case", "load", "strength", "policy", "t", "waiting", "handled", "workers"]
@@ -85,8 +85,8 @@ def table(rows):
         k = (r["case"], r["load"], r["strength"])
         if k not in keys:
             keys.append(k)
-    out = ["| case | load | strength | policy | counted | peak | at end | long (s) | cleared (s) | worst wait (s) | in/s | handled/s | added | asked | worker-sec |",
-           "|" + "---|" * 15]
+    out = ["| case | load | strength | policy | counted | peak | at end | long (s) | cleared (s) | in/s | handled/s | added | asked | worker-sec |",
+           "|" + "---|" * 14]
     for case, load, strength in keys:
         for pol in POLICIES:
             every = [r for r in rows if r["case"] == case and r["load"] == load and r["strength"] == strength and r["policy"] == pol]
@@ -97,7 +97,7 @@ def table(rows):
             ask = sum(r["action"] == "ask_person" for r in here)
             cleared = [r["cleared_at"] for r in here if r["cleared_at"] not in ("", None)]
             out.append(f"| {case} | {load} | {strength} | {pol} | {len(here)}/{len(every)} | {med([r['peak_waiting'] for r in here])} | {med([r['end_waiting'] for r in here])} | {med([r['seconds_long'] for r in here])} "
-                       f"| {med(cleared)} ({len(cleared)}/{len(here)}) | {med([r['worst_wait_s'] for r in here])} "
+                       f"| {med(cleared)} ({len(cleared)}/{len(here)}) "
                        f"| {med([r['arriving_per_s'] for r in here])} | {med([r['handled_per_s'] for r in here])} | {add}/{len(here)} | {ask}/{len(here)} "
                        f"| {med([r['extra_worker_seconds'] for r in here])} |")
     return "\n".join(out)

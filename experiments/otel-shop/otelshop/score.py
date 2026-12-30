@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import csv
 
 from . import policies as P
 from .model import ADD_WORKERS, FEATURE_OFF, NONE, Channel, Recording, TARGET_GROUP
@@ -86,13 +85,6 @@ def score(rec: Recording, run: str = "1") -> list:
             "seconds_after_fault": round(min(d.t for d in ds) - rec.fault_start) if ds else "",
             "valid": not why, "why_not_valid": why})
     return rows
-
-
-def write_csv(rows, path):
-    with open(path, "w", newline="") as f:
-        w = csv.DictWriter(f, FIELDS)
-        w.writeheader()
-        w.writerows(rows)
 
 
 def table(rows) -> str:

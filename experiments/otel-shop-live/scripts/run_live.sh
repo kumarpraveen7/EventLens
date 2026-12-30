@@ -8,38 +8,15 @@
 #      STRENGTH (kafkaQueueProblems value)  RUN
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"          # experiments/otel-shop-live
-SHOP="$HERE/../otel-shop"; FOLLOWUP="$HERE/../otel-shop-followup"
-cd "$HERE"; source "$SHOP/pin.env"
+cd "$HERE"
 
 POLICY="${POLICY:?}"; CASE="${CASE:?}"; LOAD="${LOAD:-busy}"; STRENGTH="${STRENGTH:-20}"; RUN="${RUN:-1}"
 WARMUP=90; BEFORE=60; WATCH=300            # watch 5 min from the fault start
 case "$CASE" in d30) DUR=30;; d60) DUR=60;; d120) DUR=120;; persist) DUR=$WATCH;; *) echo "bad CASE"; exit 1;; esac
 [ "$LOAD" = quiet ] && USERS=4 || USERS=20
-DEMO_DIR="${DEMO_DIR:-$HERE/.demo}"
-OUT="$HERE/recordings/${POLICY}-${CASE}-${LOAD}-r${RUN}"; rm -rf "$OUT"; mkdir -p "$OUT"
-BASE="http://localhost:8080"
-
-[ -d "$DEMO_DIR/.git" ] || git clone -q --depth 1 --branch "$DEMO_TAG" "$DEMO_REPO" "$DEMO_DIR"
-[ "$(git -C "$DEMO_DIR" rev-parse HEAD)" = "$DEMO_COMMIT" ] || { echo "wrong demo commit"; exit 1; }
-python3 "$SHOP/overlays/patch_envoy.py" "$DEMO_DIR/src/frontend-proxy/envoy.tmpl.yaml" "$SHOP/overlays/envoy.patched.tmpl.yaml"
-cat > "$DEMO_DIR/.env.override" <<EOT
-DEMO_VERSION=$DEMO_TAG
-RECORDER_PUBLIC_PORT=4328
-OTEL_RECORDER_HOST=otel-recorder
-LOCUST_USERS=$USERS
-FRAUD_WORKERS=3
-EOT
-# The demo keeps its fault settings in this folder, which outlives the containers. Put them
-# back to the shipped ones, or a fault left on by the last run is still on in this one.
-git -C "$DEMO_DIR" checkout -q -- src/flagd
-export OTEL_SHOP_DIR="$SHOP" RECORDINGS_HOST_DIR="$OUT"
-COMPOSE=(docker compose --env-file "$DEMO_DIR/.env" --env-file "$DEMO_DIR/.env.override"
-  -f "$DEMO_DIR/compose.yaml" -f "$DEMO_DIR/compose.full.yaml"
-  -f "$DEMO_DIR/compose.observability.yaml" -f "$DEMO_DIR/compose.extras.yaml"
-  -f "$SHOP/overlays/compose.otel-shop.yaml" -f "$HERE/overlays/compose.live.yaml")
-flag() { python3 "$SHOP/scripts/flag_set.py" "$BASE" "$1" "$2"; }
-
-"${COMPOSE[@]}" up -d --remove-orphans --quiet-pull > "$OUT/up.log" 2>&1 || { tail -30 "$OUT/up.log"; exit 1; }
+OUT="$HERE/recordings/${POLICY}-${CASE}-${LOAD}-r${RUN}"
+source "$HERE/scripts/common.sh"
+start_shop "$HERE/overlays/compose.live.yaml"
 echo "warmup ${WARMUP}s"; sleep "$WARMUP"
 flag kafkaQueueProblems off
 REPAIR="${COMPOSE[*]} --profile scaled up -d --no-deps fraud-worker"

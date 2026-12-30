@@ -111,7 +111,8 @@ does not tell the two apart. The gate asked a person in all 20: it cannot tell t
 - The capacity rule was written after the first attempt and tried on the trials. It takes four
   workers to do four times the work of one, and reads the queue as a total, so it would miss
   one stuck part.
-- `costs.csv` has a longest-wait column that is not used, for the same reason.
+- `costs.csv` has a longest-wait column that is not used, for the same reason. The code that made it
+  has since been removed.
 
 ## Added afterwards: how few fakes are enough?
 

@@ -1,15 +1,8 @@
 # Runs the second-app experiment (experiments/otel-shop) on GitHub's free machines.
-# Starts when the experiment's code changes on a branch, or by hand once this is on main.
+# Started by hand only: the ten measured runs are finished, so an edit must not repeat them.
 name: otel-shop-validation
 
 on:
-  push:
-    branches-ignore: [main]
-    paths:
-      - "experiments/otel-shop/**"
-      - "!experiments/otel-shop/**.md"
-      - "!experiments/otel-shop/reports/**"
-      - ".github/workflows/otel-shop-validation.yml"
   workflow_dispatch:
 
 permissions:
