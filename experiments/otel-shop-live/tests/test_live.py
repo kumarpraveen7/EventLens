@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.join(HERE, ".."))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "otel-shop"))
 
 from live import controller, costs
+import analyze
 import fixed_gate
 from otelshop import policies as P
 from otelshop.model import Channel, Observation, RecordSample, Recording, TARGET_GROUP
@@ -172,6 +173,12 @@ class MayItCount(unittest.TestCase):
         log = {"policy": "at_once", "decisions": [{"t": 40, "action": "add_workers"}]}
         self.assertIn("never joined", costs.problems(self.run_with(0), [(-5, 1), (90, 1)], log)[0])
         self.assertEqual(costs.problems(self.run_with(0), [(-5, 1), (90, 4)], log), [])
+
+
+class Outcomes(unittest.TestCase):
+    def test_a_queue_that_was_never_long_did_not_recover(self):
+        for long, cleared, want in (("0.0", "0.0", "never long"), ("40.0", "93.1", "recovered"), ("280.0", "", "still long")):
+            self.assertEqual(analyze.outcome({"seconds_long": long, "cleared_at": cleared}), want)
 
 
 class Scripts(unittest.TestCase):

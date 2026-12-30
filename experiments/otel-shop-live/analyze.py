@@ -7,6 +7,11 @@ Written while the counted runs were going, before any of their results were seen
 
 Every cost is worked out twice: by live/costs.py on the runner, from the full recording,
 and here, from the readings in reads.csv, with none of that code. They must agree.
+What is independent is a recording. Each click recording is judged under four waits and
+three cuts, so those cells are paired readings of the same 20 recordings, not 240 trials.
+The click minutes are ESTIMATES from the moment a rule would have acted; nothing was
+switched off by a rule in those runs. The longest-wait column of costs.csv is left out: it
+adds the queue's four parts up, so progress in one can hide messages stuck in another.
 Ranges for counts are 95% Wilson; for means, 95% Student t, kept within 0 and 310 s, the most a run can show.
 """
 
@@ -80,12 +85,19 @@ def recheck(costs, reads):
     return len(costs)
 
 
+def outcome(r):
+    """What became of the queue: a queue that was never long has not recovered from anything."""
+    if float(r["seconds_long"]) == 0:
+        return "never long"
+    return "still long" if r["cleared_at"] == "" else "recovered"
+
+
 def queue_tables(costs):
     out = []
     for load, strength, cases in (("busy", 100, CASES), ("busy", 200, CASES[3:]), ("quiet", 100, CASES)):
         out += [f"\n### {load.capitalize()} shop, strength {strength}\n",
-                "| fault | rule | runs | queue long, s | back to normal by the end | worst wait, s | added workers | asked | acted at, s | extra worker-minutes |",
-                "|" + "---|" * 10]
+                "| fault | rule | runs | queue long, s | never long | long, then recovered | still long at the end | recovered at, s | added workers | asked | acted at, s | extra worker-minutes |",
+                "|" + "---|" * 12]
         for case, name in cases:
             for rule in RULES:
                 h = [r for r in costs if (r["case"], r["load"], int(r["strength"]), r["policy"]) == (case, load, strength, rule)
@@ -94,11 +106,11 @@ def queue_tables(costs):
                     continue
                 add = [r for r in h if r["action"] == "add_workers"]
                 ask = sum(r["action"] == "ask_person" for r in h)
-                back = sum(r["cleared_at"] != "" for r in h)
-                still = any(r["still_waiting_at_end"] == "True" for r in h)
+                n = {o: sum(outcome(r) == o for r in h) for o in ("never long", "recovered", "still long")}
+                back = [float(r["cleared_at"]) for r in h if outcome(r) == "recovered"]
                 at = [float(r["decision_at"]) for r in h if r["decision_at"]]
-                out.append(f"| {name} | {rule} | {len(h)} | {mean([float(r['seconds_long']) for r in h])} | {back} of {len(h)} "
-                           f"| {st.median(float(r['worst_wait_s']) for r in h):.0f}{'+' if still else ''} | {len(add)} | {ask} "
+                out.append(f"| {name} | {rule} | {len(h)} | {mean([float(r['seconds_long']) for r in h])} | {n['never long']} | {n['recovered']} | {n['still long']} "
+                           f"| {f'{st.median(back):.0f}' if back else '-'} | {len(add)} | {ask} "
                            f"| {f'{st.median(at):.0f}' if at else '-'} | {st.mean(float(r['extra_worker_seconds']) for r in h) / 60:.1f} |")
     return out
 
@@ -107,7 +119,8 @@ def click_tables(rows):
     """What waiting costs on each side. The gate's click half asks a person when wait 0 would act."""
     full = [r for r in rows if int(r["cut"]) == CLICK_END]
     kinds = [("real", "real fault"), ("fake_uniform", "flat fake"), ("fake_shaped", "fake shaped like the real thing")]
-    out = ["\n### Clicks: did the rule switch the feature off?\n",
+    out = ["\n### Clicks: would the rule have switched the feature off?\n",
+           f"{len({(r['case'], r['run']) for r in rows})} recordings. Every column and cut judges the same ones.\n",
            "| reports | cut at | wait 0 | wait 30 | wait 60 | wait 90 |", "|---|---|---|---|---|---|"]
     for k, name in kinds:
         for cut in (120, 300, 600):
@@ -116,8 +129,8 @@ def click_tables(rows):
                 h = [r["fired"] == "True" for r in rows if r["case"] == k and int(r["cut"]) == cut and int(r["wait"]) == w]
                 cells.append(f"{sum(h)} of {len(h)}")
             out.append(f"| {name} | {cut // 60} min | " + " | ".join(cells) + " |")
-    out += ["\n### Clicks: what each choice costs over ten minutes\n",
-            "| rule | real fault: minutes shoppers had slow pages | fake: minutes the feature was off for nothing | fakes that fooled it (95% range) | times a person was asked |",
+    out += ["\n### Clicks: estimated cost of each choice over ten minutes\n",
+            "| rule | real fault: estimated minutes of slow pages | fake: estimated minutes the feature would be off for nothing | fakes that fooled it (95% range) | times a person was asked |",
             "|---|---|---|---|---|"]
     lost = lambda kinds, w, f: [f(float(r["fired_at"]) if r["fired"] == "True" else None)
                                 for r in full if r["case"] in kinds and int(r["wait"]) == w]

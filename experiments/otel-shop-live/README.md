@@ -23,7 +23,7 @@ consumer in a group shares the work; and `fraud-worker`, extra consumers that jo
 ## What is measured (`live/costs.py`)
 
 Every run is measured over the same 300 seconds from the start of the fault: seconds the
-whole queue stood above the limit, when it came back under, the longest a message waited,
+whole queue stood above the limit, when it came back under, 
 whether and when workers were added (or a person was asked), and extra worker-seconds. A run
 counts only if the queue was near empty for the minute before the fault, one worker was
 running, and the extra workers really joined when a rule started them. Refused runs are
