@@ -1,8 +1,8 @@
-220 queue runs, 220 counted. Costs worked out twice, 220 of 220 agree.
+225 queue runs, 225 counted. Costs worked out twice, 225 of 225 agree.
 
 ### Busy shop, strength 100
 
-| fault | rule | runs | queue long, s | never long | long, then recovered | still long at the end | recovered at, s | added workers | asked | acted at, s | extra worker-minutes |
+| fault | rule | runs | queue long, s | never long | long, then recovered | still long at the end | recovered at, s | added workers | asked | acted at, s | extra worker-minutes (estimated) |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | 30 s | never | 5 | 10 (0 to 25) | 2 | 3 | 0 | 34 | 0 | 0 | - | 0.0 |
 | 30 s | at_once | 5 | 8 (0 to 24) | 3 | 2 | 0 | 39 | 2 | 0 | 26 | 5.5 |
@@ -27,7 +27,7 @@
 
 ### Busy shop, strength 200
 
-| fault | rule | runs | queue long, s | never long | long, then recovered | still long at the end | recovered at, s | added workers | asked | acted at, s | extra worker-minutes |
+| fault | rule | runs | queue long, s | never long | long, then recovered | still long at the end | recovered at, s | added workers | asked | acted at, s | extra worker-minutes (estimated) |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | never ends | never | 5 | 284 (277 to 291) | 0 | 0 | 5 | - | 0 | 0 | - | 0.0 |
 | never ends | at_once | 5 | 280 (265 to 295) | 0 | 0 | 5 | - | 5 | 0 | 31 | 13.5 |
@@ -37,9 +37,10 @@
 
 ### Quiet shop, strength 100
 
-| fault | rule | runs | queue long, s | never long | long, then recovered | still long at the end | recovered at, s | added workers | asked | acted at, s | extra worker-minutes |
+| fault | rule | runs | queue long, s | never long | long, then recovered | still long at the end | recovered at, s | added workers | asked | acted at, s | extra worker-minutes (estimated) |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | 30 s | never | 5 | 0 (0 to 0) | 5 | 0 | 0 | - | 0 | 0 | - | 0.0 |
+| 30 s | at_once | 5 | 0 (0 to 0) | 5 | 0 | 0 | - | 0 | 0 | - | 0.0 |
 | 30 s | wait60 | 5 | 0 (0 to 0) | 5 | 0 | 0 | - | 0 | 0 | - | 0.0 |
 | 30 s | gate | 5 | 0 (0 to 0) | 5 | 0 | 0 | - | 0 | 0 | - | 0.0 |
 | 30 s | capacity | 5 | 0 (0 to 0) | 5 | 0 | 0 | - | 0 | 0 | - | 0.0 |

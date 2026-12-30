@@ -96,7 +96,7 @@ def queue_tables(costs):
     out = []
     for load, strength, cases in (("busy", 100, CASES), ("busy", 200, CASES[3:]), ("quiet", 100, CASES)):
         out += [f"\n### {load.capitalize()} shop, strength {strength}\n",
-                "| fault | rule | runs | queue long, s | never long | long, then recovered | still long at the end | recovered at, s | added workers | asked | acted at, s | extra worker-minutes |",
+                "| fault | rule | runs | queue long, s | never long | long, then recovered | still long at the end | recovered at, s | added workers | asked | acted at, s | extra worker-minutes (estimated) |",
                 "|" + "---|" * 12]
         for case, name in cases:
             for rule in RULES:
