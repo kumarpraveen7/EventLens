@@ -1,9 +1,0 @@
-{
-  "policies": ["never", "at_once", "wait60", "gate"],
-  "cases": ["d30", "d60", "d120", "persist"],
-  "loads": ["busy", "quiet"],
-  "strengths": [700],
-  "runs": 5,
-  "lag_threshold": 1000,
-  "note": "counted runs"
-}
