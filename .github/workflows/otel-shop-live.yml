@@ -1,0 +1,99 @@
+# Live queue runs: adding workers is really carried out. Manual only; the full set is
+# a few hours, so trials set the fault strength first. run-config.json lists what to run.
+name: otel-shop-live
+
+on:
+  # A run starts only when run-config.json changes, so editing code never launches the
+  # ~160-case matrix by accident. run-config.json holds the matrix and strength.
+  push:
+    branches-ignore: [main]          # merging must not start the runs again
+    paths:
+      - "experiments/otel-shop-live/run-config.json"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: otel-shop-live-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      triples: ${{ steps.m.outputs.triples }}
+      runs: ${{ steps.m.outputs.runs }}
+      lag: ${{ steps.m.outputs.lag }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Unit tests
+        working-directory: experiments/otel-shop-live
+        run: python3 -m unittest discover -s tests
+      - id: m
+        working-directory: experiments/otel-shop-live
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          c = json.load(open("run-config.json"))
+          t = [{"policy": p, "case": ca, "load": l, "strength": s}
+               for b in c["sets"] for s in b["strengths"] for ca in b["cases"] for l in b["loads"]
+               for p in b["policies"]]
+          print("triples=" + json.dumps(t))
+          print("runs=" + str(c["runs"]))
+          print("lag=" + str(c.get("lag_threshold", 1000)))
+          PY
+
+  run:
+    needs: setup
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        t: ${{ fromJSON(needs.setup.outputs.triples) }}
+    defaults: { run: { working-directory: experiments/otel-shop-live } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -q playwright==1.66.1 && playwright install --with-deps chromium > /dev/null
+      - name: Runs for this case
+        env:
+          POLICY: ${{ matrix.t.policy }}
+          CASE: ${{ matrix.t.case }}
+          LOAD: ${{ matrix.t.load }}
+          STRENGTH: ${{ matrix.t.strength }}
+          RUNS: ${{ needs.setup.outputs.runs }}
+          LAG_THRESHOLD: ${{ needs.setup.outputs.lag }}
+        run: for r in $(seq 1 "$RUNS"); do RUN=$r bash scripts/run_live.sh; done
+      - run: python3 measure.py one
+        env: { LAG_THRESHOLD: "${{ needs.setup.outputs.lag }}" }
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-${{ matrix.t.policy }}-${{ matrix.t.case }}-${{ matrix.t.load }}-s${{ matrix.t.strength }}
+          path: experiments/otel-shop-live/recordings/
+
+  combine:
+    needs: [setup, run]
+    if: always() && needs.run.result != 'cancelled'
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: experiments/otel-shop-live } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: actions/download-artifact@v4
+        with: { path: experiments/otel-shop-live/results }
+      - run: |
+          # each artifact holds a recordings/ dir; measure.py combine walks results/**/recordings
+          for d in results/live-*; do mkdir -p "$d/recordings" && mv "$d"/*/ "$d/recordings/" 2>/dev/null || true; done
+          LAG_THRESHOLD=${{ needs.setup.outputs.lag }} python3 measure.py combine
+          { echo '## Live queue costs'; echo; cat results/costs.md; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with: { name: all-live, path: "experiments/otel-shop-live/results/*.*" }

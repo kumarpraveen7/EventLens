@@ -1,0 +1,11 @@
+{
+  "note": "counted runs, settings frozen in PREDICTIONS.md",
+  "sets": [
+    {"policies": ["never", "at_once", "wait60", "gate", "capacity"],
+     "cases": ["d30", "d60", "d120", "persist"], "loads": ["busy", "quiet"], "strengths": [100]},
+    {"policies": ["never", "at_once", "wait60", "gate", "capacity"],
+     "cases": ["persist"], "loads": ["busy"], "strengths": [200]}
+  ],
+  "runs": 5,
+  "lag_threshold": 400
+}

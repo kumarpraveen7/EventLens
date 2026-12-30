@@ -1,0 +1,80 @@
+# Live click runs (ten minutes each): real slow clicks, and fake reports flat or shaped to
+# match the real spread. Scored with the waiting rules. Starts only when its config changes.
+name: otel-shop-clicks
+
+on:
+  push:
+    branches-ignore: [main]          # merging must not start the runs again
+    paths:
+      - "experiments/otel-shop-live/run-config-clicks.json"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: otel-shop-clicks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      jobs: ${{ steps.m.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: m
+        working-directory: experiments/otel-shop-live
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          c = json.load(open("run-config-clicks.json"))
+          # one job for each list of run numbers, e.g. {"real": ["1 2 3 4 5", "6 7 8 9 10"]}
+          print("jobs=" + json.dumps([{"case": k, "runs": r} for k, rs in c["cases"].items() for r in rs]))
+          PY
+
+  run:
+    needs: setup
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        job: ${{ fromJSON(needs.setup.outputs.jobs) }}
+    defaults: { run: { working-directory: experiments/otel-shop-live } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -q playwright==1.66.1 && playwright install --with-deps chromium > /dev/null
+      - name: Runs for this case
+        env:
+          CASE: ${{ matrix.job.case }}
+          RUNS: ${{ matrix.job.runs }}
+        run: for r in $RUNS; do RUN=$r bash scripts/run_clicks_live.sh; done
+      - run: python3 measure_clicks.py one
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: clicks-${{ matrix.job.case }}-${{ strategy.job-index }}
+          path: experiments/otel-shop-live/recordings/
+
+  combine:
+    needs: [setup, run]
+    if: always() && needs.run.result != 'cancelled'
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: experiments/otel-shop-live } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: actions/download-artifact@v4
+        with: { path: experiments/otel-shop-live/results }
+      - run: |
+          for d in results/clicks-*; do mkdir -p "$d/recordings" && mv "$d"/*/ "$d/recordings/" 2>/dev/null || true; done
+          python3 measure_clicks.py combine
+          { echo '## Live click results (fired / runs)'; echo; cat results/clicks.md; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with: { name: all-clicks, path: "experiments/otel-shop-live/results/*click*" }
