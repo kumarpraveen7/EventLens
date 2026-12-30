@@ -1,9 +1,11 @@
 {
-  "note": "trials, never counted: one worker against four, to set the fault strength",
+  "note": "counted runs, settings frozen in PREDICTIONS.md",
   "sets": [
-    {"policies": ["never", "four"], "cases": ["persist"], "loads": ["busy", "quiet"],
-     "strengths": [50, 75, 100, 125, 150, 200, 250]}
+    {"policies": ["never", "at_once", "wait60", "gate", "capacity"],
+     "cases": ["d30", "d60", "d120", "persist"], "loads": ["busy", "quiet"], "strengths": [100]},
+    {"policies": ["never", "at_once", "wait60", "gate", "capacity"],
+     "cases": ["persist"], "loads": ["busy"], "strengths": [200]}
   ],
-  "runs": 2,
-  "lag_threshold": 200
+  "runs": 5,
+  "lag_threshold": 400
 }
