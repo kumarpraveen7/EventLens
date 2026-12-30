@@ -34,8 +34,8 @@ listed with the reason.
 On GitHub's free machines, a push that changes `run-config.json` starts the runs it lists. Locally, with Docker + Compose v2, Playwright and Chromium:
 
 ```bash
-POLICY=gate CASE=d30 LOAD=busy STRENGTH=100 LAG_THRESHOLD=200 RUN=1 bash scripts/run_live.sh
-LAG_THRESHOLD=200 python3 measure.py one
+POLICY=gate CASE=d30 LOAD=busy STRENGTH=100 LAG_THRESHOLD=400 RUN=1 bash scripts/run_live.sh
+LAG_THRESHOLD=400 python3 measure.py one
 ```
 
 Unit tests alone (no Docker): `python3 -m unittest discover -s tests`.
