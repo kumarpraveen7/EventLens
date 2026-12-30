@@ -104,10 +104,36 @@ does not tell the two apart. The gate asked a person in all 20: it cannot tell t
 - Extra worker time is worked out from when the rule decided, not from metering the workers.
 - With this fault, the slowdown vanishes when the fault ends, so a repair could not have ended
   a short fault sooner. A fault that leaves a lasting backlog may reward acting early.
-- The fakes never stopped. A short burst of fakes is something waiting could stop.
+- The fakes in these runs never stopped. Shorter bursts were not run live; the next section works
+  them out from the recordings.
 - The click minutes are estimates. Nothing was switched off by a rule, and each recording is
   judged under every wait, so the sample is 20 recordings.
 - The capacity rule was written after the first attempt and tried on the trials. It takes four
   workers to do four times the work of one, and reads the queue as a total, so it would miss
   one stuck part.
 - `costs.csv` has a longest-wait column that is not used, for the same reason.
+
+## Added afterwards: how few fakes are enough?
+
+Not predicted beforehand, and no new runs: `attack_price.py` works this out from the healthy
+shoppers in the ten fake-click recordings.
+
+![The price of an attack](reports/attack_price.png)
+
+**Waiting less than the rule's own look-back costs an attacker nothing.** (a) Fewest fake
+reports that make the rule act, by waiting time, for a rule that looks back 60 seconds. (b)
+The same for the shop as recorded, with three look-back times. Medians over starting moments.
+
+| shop | real sessions in view | wait 0 to 50 s | wait 60 s | wait 120 s |
+|---|---|---|---|---|
+| as recorded | 39 | 14 | 28 | 42 |
+| 10 times the traffic | 405 | 135 to 136 | 271 | 406 |
+
+- One burst stays in view for the whole 60-second look-back, so it also satisfies a wait of up
+  to 50 seconds. The price goes up by one burst each time the wait passes another look-back.
+- A burst has to be about a third as many sessions as the real ones in view, because the rule
+  reads the 75th percentile. Real traffic therefore raises the price.
+- 189 of these attacks were tried on the project's own rule. All worked, and none did with one
+  fake fewer.
+- This is a floor: it assumes perfect timing and free session names, and one rule, not a
+  product. A look-back that forgets sooner, or a limit on new sessions, was not tested.
