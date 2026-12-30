@@ -1,0 +1,9 @@
+{
+  "note": "trials, never counted: one worker against four, to set the fault strength",
+  "sets": [
+    {"policies": ["never", "four"], "cases": ["persist"], "loads": ["busy", "quiet"],
+     "strengths": [50, 75, 100, 125, 150, 200, 250]}
+  ],
+  "runs": 2,
+  "lag_threshold": 200
+}
