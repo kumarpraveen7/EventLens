@@ -26,6 +26,8 @@ import recheck_clicks as RC
 WAITS = [0, 30, 60, 90]
 CUTS = [120, 300, 600]
 FIELDS = ["run", "case", "cut", "wait", "fired", "fired_at"]
+REPORTS = ["run", "case", "t", "ms", "session", "fake"]
+BEFORE_S = 30.0          # reports from this long before the fault are looked at too
 
 
 def observations(folder, fault_start):
@@ -43,14 +45,18 @@ def observations(folder, fault_start):
     return sorted(obs, key=lambda o: o.t)
 
 
-def rows_from(folder):
+def rows_from(folder, reports=None):
     rows = []
     for d in sorted(glob.glob(os.path.join(folder, "*/"))):
         mp = os.path.join(d, "meta.json")
         if not os.path.exists(mp):
             continue
         meta = json.load(open(mp))
-        obs = observations(d, meta["fault_start"])
+        obs = [o for o in observations(d, meta["fault_start"]) if o.t >= -BEFORE_S]
+        if reports is not None:
+            seen = {}
+            reports += [{"run": meta.get("run", 1), "case": meta["case"], "t": round(o.t, 1), "ms": round(o.value),
+                         "session": seen.setdefault(o.session, len(seen)), "fake": int(o.injected)} for o in obs]
         for cut in CUTS:
             rec = Recording(meta["case"], [o for o in obs if o.t <= cut], fault_end=cut)
             for w in WAITS:
@@ -78,9 +84,9 @@ def table(rows):
     return "\n".join(out)
 
 
-def save(rows, name):
+def save(rows, name, fields=FIELDS):
     with open(os.path.join(HERE, "results", name), "w", newline="") as f:
-        w = csv.DictWriter(f, FIELDS, lineterminator="\n")
+        w = csv.DictWriter(f, fields, lineterminator="\n")
         w.writeheader()
         w.writerows(rows)
 
@@ -88,8 +94,12 @@ def save(rows, name):
 if __name__ == "__main__":
     os.makedirs(os.path.join(HERE, "results"), exist_ok=True)
     if sys.argv[1] == "one":
-        rows = rows_from(os.path.join(HERE, "recordings"))
+        reports = []
+        rows = rows_from(os.path.join(HERE, "recordings"), reports)
         save(rows, "click-costs.csv")
+        save(reports, "click-reports.csv", REPORTS)
+        for name in ("click-costs.csv", "click-reports.csv"):      # so the job's log holds them too
+            print(f"--- {name}\n" + open(os.path.join(HERE, "results", name)).read() + "--- end")
     else:
         rows = []
         for f in sorted(glob.glob(os.path.join(HERE, "results", "**", "recordings"), recursive=True)):
