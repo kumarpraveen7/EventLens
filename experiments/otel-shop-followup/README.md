@@ -49,7 +49,7 @@ All four expectations held.
 
 ## Two faults in the gate, fixed
 
-A reviewer pointed out two faults in the queue half of the gate. The ten measured runs
+An AI-written review pointed out two faults in the queue half of the gate. The ten measured runs
 stand as they were; `fixed_gate.py` is a separate, corrected version, checked on the same
 recordings.
 
