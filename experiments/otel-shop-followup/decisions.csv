@@ -1,0 +1,361 @@
+run,case,rule,added_workers,seconds_after_fault
+1,fake_clicks,act at once,False,
+1,fake_clicks,wait_30,False,
+1,fake_clicks,wait_60,False,
+1,fake_clicks,wait_90,False,
+1,fake_clicks,gate_without_progress,False,
+1,fake_clicks,gate,False,
+1,fake_queue,act at once,False,
+1,fake_queue,wait_30,False,
+1,fake_queue,wait_60,False,
+1,fake_queue,wait_90,False,
+1,fake_queue,gate_without_progress,False,
+1,fake_queue,gate,False,
+1,queue_blip,act at once,True,9
+1,queue_blip,wait_30,False,
+1,queue_blip,wait_60,False,
+1,queue_blip,wait_90,False,
+1,queue_blip,gate_without_progress,True,29
+1,queue_blip,gate,False,
+1,quiet,act at once,False,
+1,quiet,wait_30,False,
+1,quiet,wait_60,False,
+1,quiet,wait_90,False,
+1,quiet,gate_without_progress,False,
+1,quiet,gate,False,
+1,slow_clicks,act at once,False,
+1,slow_clicks,wait_30,False,
+1,slow_clicks,wait_60,False,
+1,slow_clicks,wait_90,False,
+1,slow_clicks,gate_without_progress,False,
+1,slow_clicks,gate,False,
+1,slow_queue,act at once,True,29
+1,slow_queue,wait_30,True,59
+1,slow_queue,wait_60,True,89
+1,slow_queue,wait_90,True,119
+1,slow_queue,gate_without_progress,True,49
+1,slow_queue,gate,False,
+2,fake_clicks,act at once,False,
+2,fake_clicks,wait_30,False,
+2,fake_clicks,wait_60,False,
+2,fake_clicks,wait_90,False,
+2,fake_clicks,gate_without_progress,False,
+2,fake_clicks,gate,False,
+2,fake_queue,act at once,False,
+2,fake_queue,wait_30,False,
+2,fake_queue,wait_60,False,
+2,fake_queue,wait_90,False,
+2,fake_queue,gate_without_progress,False,
+2,fake_queue,gate,False,
+2,queue_blip,act at once,True,19
+2,queue_blip,wait_30,False,
+2,queue_blip,wait_60,False,
+2,queue_blip,wait_90,False,
+2,queue_blip,gate_without_progress,True,39
+2,queue_blip,gate,False,
+2,quiet,act at once,False,
+2,quiet,wait_30,False,
+2,quiet,wait_60,False,
+2,quiet,wait_90,False,
+2,quiet,gate_without_progress,False,
+2,quiet,gate,False,
+2,slow_clicks,act at once,False,
+2,slow_clicks,wait_30,False,
+2,slow_clicks,wait_60,False,
+2,slow_clicks,wait_90,False,
+2,slow_clicks,gate_without_progress,False,
+2,slow_clicks,gate,False,
+2,slow_queue,act at once,True,19
+2,slow_queue,wait_30,True,49
+2,slow_queue,wait_60,True,79
+2,slow_queue,wait_90,True,109
+2,slow_queue,gate_without_progress,True,39
+2,slow_queue,gate,True,49
+3,fake_clicks,act at once,False,
+3,fake_clicks,wait_30,False,
+3,fake_clicks,wait_60,False,
+3,fake_clicks,wait_90,False,
+3,fake_clicks,gate_without_progress,False,
+3,fake_clicks,gate,False,
+3,fake_queue,act at once,False,
+3,fake_queue,wait_30,False,
+3,fake_queue,wait_60,False,
+3,fake_queue,wait_90,False,
+3,fake_queue,gate_without_progress,False,
+3,fake_queue,gate,False,
+3,queue_blip,act at once,True,19
+3,queue_blip,wait_30,True,49
+3,queue_blip,wait_60,False,
+3,queue_blip,wait_90,False,
+3,queue_blip,gate_without_progress,True,39
+3,queue_blip,gate,False,
+3,quiet,act at once,False,
+3,quiet,wait_30,False,
+3,quiet,wait_60,False,
+3,quiet,wait_90,False,
+3,quiet,gate_without_progress,False,
+3,quiet,gate,False,
+3,slow_clicks,act at once,False,
+3,slow_clicks,wait_30,False,
+3,slow_clicks,wait_60,False,
+3,slow_clicks,wait_90,False,
+3,slow_clicks,gate_without_progress,False,
+3,slow_clicks,gate,False,
+3,slow_queue,act at once,True,38
+3,slow_queue,wait_30,True,68
+3,slow_queue,wait_60,True,98
+3,slow_queue,wait_90,False,
+3,slow_queue,gate_without_progress,True,58
+3,slow_queue,gate,True,88
+4,fake_clicks,act at once,False,
+4,fake_clicks,wait_30,False,
+4,fake_clicks,wait_60,False,
+4,fake_clicks,wait_90,False,
+4,fake_clicks,gate_without_progress,False,
+4,fake_clicks,gate,False,
+4,fake_queue,act at once,False,
+4,fake_queue,wait_30,False,
+4,fake_queue,wait_60,False,
+4,fake_queue,wait_90,False,
+4,fake_queue,gate_without_progress,False,
+4,fake_queue,gate,False,
+4,queue_blip,act at once,True,8
+4,queue_blip,wait_30,False,
+4,queue_blip,wait_60,False,
+4,queue_blip,wait_90,False,
+4,queue_blip,gate_without_progress,True,28
+4,queue_blip,gate,False,
+4,quiet,act at once,False,
+4,quiet,wait_30,False,
+4,quiet,wait_60,False,
+4,quiet,wait_90,False,
+4,quiet,gate_without_progress,False,
+4,quiet,gate,False,
+4,slow_clicks,act at once,False,
+4,slow_clicks,wait_30,False,
+4,slow_clicks,wait_60,False,
+4,slow_clicks,wait_90,False,
+4,slow_clicks,gate_without_progress,False,
+4,slow_clicks,gate,False,
+4,slow_queue,act at once,True,19
+4,slow_queue,wait_30,True,49
+4,slow_queue,wait_60,True,79
+4,slow_queue,wait_90,True,109
+4,slow_queue,gate_without_progress,True,39
+4,slow_queue,gate,True,49
+5,fake_clicks,act at once,False,
+5,fake_clicks,wait_30,False,
+5,fake_clicks,wait_60,False,
+5,fake_clicks,wait_90,False,
+5,fake_clicks,gate_without_progress,False,
+5,fake_clicks,gate,False,
+5,fake_queue,act at once,False,
+5,fake_queue,wait_30,False,
+5,fake_queue,wait_60,False,
+5,fake_queue,wait_90,False,
+5,fake_queue,gate_without_progress,False,
+5,fake_queue,gate,False,
+5,queue_blip,act at once,True,19
+5,queue_blip,wait_30,True,49
+5,queue_blip,wait_60,False,
+5,queue_blip,wait_90,False,
+5,queue_blip,gate_without_progress,True,39
+5,queue_blip,gate,False,
+5,quiet,act at once,False,
+5,quiet,wait_30,False,
+5,quiet,wait_60,False,
+5,quiet,wait_90,False,
+5,quiet,gate_without_progress,False,
+5,quiet,gate,False,
+5,slow_clicks,act at once,False,
+5,slow_clicks,wait_30,False,
+5,slow_clicks,wait_60,False,
+5,slow_clicks,wait_90,False,
+5,slow_clicks,gate_without_progress,False,
+5,slow_clicks,gate,False,
+5,slow_queue,act at once,True,19
+5,slow_queue,wait_30,True,39
+5,slow_queue,wait_60,True,69
+5,slow_queue,wait_90,True,99
+5,slow_queue,gate_without_progress,True,39
+5,slow_queue,gate,True,69
+6,fake_clicks,act at once,False,
+6,fake_clicks,wait_30,False,
+6,fake_clicks,wait_60,False,
+6,fake_clicks,wait_90,False,
+6,fake_clicks,gate_without_progress,False,
+6,fake_clicks,gate,False,
+6,fake_queue,act at once,False,
+6,fake_queue,wait_30,False,
+6,fake_queue,wait_60,False,
+6,fake_queue,wait_90,False,
+6,fake_queue,gate_without_progress,False,
+6,fake_queue,gate,False,
+6,queue_blip,act at once,True,29
+6,queue_blip,wait_30,False,
+6,queue_blip,wait_60,False,
+6,queue_blip,wait_90,False,
+6,queue_blip,gate_without_progress,True,49
+6,queue_blip,gate,False,
+6,quiet,act at once,False,
+6,quiet,wait_30,False,
+6,quiet,wait_60,False,
+6,quiet,wait_90,False,
+6,quiet,gate_without_progress,False,
+6,quiet,gate,False,
+6,slow_clicks,act at once,False,
+6,slow_clicks,wait_30,False,
+6,slow_clicks,wait_60,False,
+6,slow_clicks,wait_90,False,
+6,slow_clicks,gate_without_progress,False,
+6,slow_clicks,gate,False,
+6,slow_queue,act at once,True,29
+6,slow_queue,wait_30,True,59
+6,slow_queue,wait_60,True,89
+6,slow_queue,wait_90,True,119
+6,slow_queue,gate_without_progress,True,49
+6,slow_queue,gate,True,59
+7,fake_clicks,act at once,False,
+7,fake_clicks,wait_30,False,
+7,fake_clicks,wait_60,False,
+7,fake_clicks,wait_90,False,
+7,fake_clicks,gate_without_progress,False,
+7,fake_clicks,gate,False,
+7,fake_queue,act at once,False,
+7,fake_queue,wait_30,False,
+7,fake_queue,wait_60,False,
+7,fake_queue,wait_90,False,
+7,fake_queue,gate_without_progress,False,
+7,fake_queue,gate,False,
+7,queue_blip,act at once,True,9
+7,queue_blip,wait_30,True,39
+7,queue_blip,wait_60,False,
+7,queue_blip,wait_90,False,
+7,queue_blip,gate_without_progress,True,29
+7,queue_blip,gate,False,
+7,quiet,act at once,False,
+7,quiet,wait_30,False,
+7,quiet,wait_60,False,
+7,quiet,wait_90,False,
+7,quiet,gate_without_progress,False,
+7,quiet,gate,False,
+7,slow_clicks,act at once,False,
+7,slow_clicks,wait_30,False,
+7,slow_clicks,wait_60,False,
+7,slow_clicks,wait_90,False,
+7,slow_clicks,gate_without_progress,False,
+7,slow_clicks,gate,False,
+7,slow_queue,act at once,True,29
+7,slow_queue,wait_30,True,59
+7,slow_queue,wait_60,True,89
+7,slow_queue,wait_90,True,119
+7,slow_queue,gate_without_progress,True,49
+7,slow_queue,gate,True,49
+8,fake_clicks,act at once,False,
+8,fake_clicks,wait_30,False,
+8,fake_clicks,wait_60,False,
+8,fake_clicks,wait_90,False,
+8,fake_clicks,gate_without_progress,False,
+8,fake_clicks,gate,False,
+8,fake_queue,act at once,False,
+8,fake_queue,wait_30,False,
+8,fake_queue,wait_60,False,
+8,fake_queue,wait_90,False,
+8,fake_queue,gate_without_progress,False,
+8,fake_queue,gate,False,
+8,queue_blip,act at once,True,9
+8,queue_blip,wait_30,False,
+8,queue_blip,wait_60,False,
+8,queue_blip,wait_90,False,
+8,queue_blip,gate_without_progress,True,29
+8,queue_blip,gate,False,
+8,quiet,act at once,False,
+8,quiet,wait_30,False,
+8,quiet,wait_60,False,
+8,quiet,wait_90,False,
+8,quiet,gate_without_progress,False,
+8,quiet,gate,False,
+8,slow_clicks,act at once,False,
+8,slow_clicks,wait_30,False,
+8,slow_clicks,wait_60,False,
+8,slow_clicks,wait_90,False,
+8,slow_clicks,gate_without_progress,False,
+8,slow_clicks,gate,False,
+8,slow_queue,act at once,True,40
+8,slow_queue,wait_30,True,70
+8,slow_queue,wait_60,True,100
+8,slow_queue,wait_90,False,
+8,slow_queue,gate_without_progress,True,60
+8,slow_queue,gate,True,70
+9,fake_clicks,act at once,False,
+9,fake_clicks,wait_30,False,
+9,fake_clicks,wait_60,False,
+9,fake_clicks,wait_90,False,
+9,fake_clicks,gate_without_progress,False,
+9,fake_clicks,gate,False,
+9,fake_queue,act at once,False,
+9,fake_queue,wait_30,False,
+9,fake_queue,wait_60,False,
+9,fake_queue,wait_90,False,
+9,fake_queue,gate_without_progress,False,
+9,fake_queue,gate,False,
+9,queue_blip,act at once,True,38
+9,queue_blip,wait_30,False,
+9,queue_blip,wait_60,False,
+9,queue_blip,wait_90,False,
+9,queue_blip,gate_without_progress,True,58
+9,queue_blip,gate,False,
+9,quiet,act at once,False,
+9,quiet,wait_30,False,
+9,quiet,wait_60,False,
+9,quiet,wait_90,False,
+9,quiet,gate_without_progress,False,
+9,quiet,gate,False,
+9,slow_clicks,act at once,False,
+9,slow_clicks,wait_30,False,
+9,slow_clicks,wait_60,False,
+9,slow_clicks,wait_90,False,
+9,slow_clicks,gate_without_progress,False,
+9,slow_clicks,gate,False,
+9,slow_queue,act at once,True,29
+9,slow_queue,wait_30,True,59
+9,slow_queue,wait_60,True,79
+9,slow_queue,wait_90,True,109
+9,slow_queue,gate_without_progress,True,49
+9,slow_queue,gate,True,69
+10,fake_clicks,act at once,False,
+10,fake_clicks,wait_30,False,
+10,fake_clicks,wait_60,False,
+10,fake_clicks,wait_90,False,
+10,fake_clicks,gate_without_progress,False,
+10,fake_clicks,gate,False,
+10,fake_queue,act at once,False,
+10,fake_queue,wait_30,False,
+10,fake_queue,wait_60,False,
+10,fake_queue,wait_90,False,
+10,fake_queue,gate_without_progress,False,
+10,fake_queue,gate,False,
+10,queue_blip,act at once,True,19
+10,queue_blip,wait_30,False,
+10,queue_blip,wait_60,False,
+10,queue_blip,wait_90,False,
+10,queue_blip,gate_without_progress,True,39
+10,queue_blip,gate,False,
+10,quiet,act at once,False,
+10,quiet,wait_30,False,
+10,quiet,wait_60,False,
+10,quiet,wait_90,False,
+10,quiet,gate_without_progress,False,
+10,quiet,gate,False,
+10,slow_clicks,act at once,False,
+10,slow_clicks,wait_30,False,
+10,slow_clicks,wait_60,False,
+10,slow_clicks,wait_90,False,
+10,slow_clicks,gate_without_progress,False,
+10,slow_clicks,gate,False,
+10,slow_queue,act at once,True,20
+10,slow_queue,wait_30,True,50
+10,slow_queue,wait_60,True,80
+10,slow_queue,wait_90,True,110
+10,slow_queue,gate_without_progress,True,40
+10,slow_queue,gate,True,70

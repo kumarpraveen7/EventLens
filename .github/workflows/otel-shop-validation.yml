@@ -1,0 +1,73 @@
+# Runs the second-app experiment (experiments/otel-shop) on GitHub's free machines.
+# Starts when the experiment's code changes on a branch, or by hand once this is on main.
+name: otel-shop-validation
+
+on:
+  push:
+    branches-ignore: [main]
+    paths:
+      - "experiments/otel-shop/**"
+      - "!experiments/otel-shop/**.md"
+      - "!experiments/otel-shop/reports/**"
+      - ".github/workflows/otel-shop-validation.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: otel-shop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    outputs:
+      runs: ${{ steps.runs.outputs.runs }}
+    defaults: { run: { working-directory: experiments/otel-shop } }
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s tests
+      - id: runs
+        run: . ./pin.env && echo "runs=$(seq -s, 1 "$RUNS" | sed 's/.*/[&]/')" >> "$GITHUB_OUTPUT"
+
+  shop:
+    needs: tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        run: ${{ fromJSON(needs.tests.outputs.runs) }}
+    defaults: { run: { working-directory: experiments/otel-shop } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -q playwright==1.66.1 && playwright install --with-deps chromium > /dev/null
+      - run: bash scripts/run_experiment.sh
+        env: { RUN: "${{ matrix.run }}" }
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: run-${{ matrix.run }}
+          path: |
+            experiments/otel-shop/results/
+            experiments/otel-shop/recordings/
+
+  combine:
+    needs: shop
+    if: always() && needs.tests.result != 'failure' && needs.shop.result != 'cancelled'
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: experiments/otel-shop } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: experiments/otel-shop/results }
+      - run: |
+          python3 judge.py combine
+          cat results/table.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with: { name: all-runs, path: "experiments/otel-shop/results/*.*" }

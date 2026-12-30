@@ -1,0 +1,91 @@
+# Recorder collector for the EventLens second-app experiment.
+#
+# This is a SECOND collector, separate from the demo's own. It does not replace or edit
+# the demo's collector; the shop's dashboards keep working untouched. Its only jobs are
+# to establish provenance by channel (the "door") and to write the signals the scorer
+# reads to files.
+#
+# Two channels, kept apart by the channel a report arrives on -- which a sender cannot
+# forge:
+#   * inside  -- the broker's own consumer-group lag, scraped directly from Kafka by
+#                this collector's kafkametrics receiver. Tagged report.entry=inside.
+#   * public  -- everything that comes in through the public ingress (the browser, and
+#                anyone else who can reach the shop's /otlp-http/ endpoint), routed here
+#                by Envoy. Tagged report.entry=public.
+#
+# Public telemetry is also forwarded on to the demo's real collector, so routing the
+# browser through here loses nothing for the shop.
+#
+# Everything here is standard OpenTelemetry Collector configuration; nothing is specific
+# to EventLens. Ports and addresses come from the environment (see compose.extras.yaml).
+
+receivers:
+  # INSIDE: the authoritative consumer-group lag, from the broker itself.
+  kafkametrics:
+    brokers:
+      - "${env:KAFKA_ADDR}"
+    scrapers:
+      - consumers
+    collection_interval: 10s
+
+  # PUBLIC: reports arriving through the public ingress (Envoy routes /otlp-http/ here).
+  otlp/public:
+    protocols:
+      http:
+        endpoint: "0.0.0.0:${env:RECORDER_PUBLIC_PORT}"
+        cors:
+          allowed_origins:
+            - "http://*"
+            - "https://*"
+          allowed_headers:
+            - "content-type"
+            - "traceparent"
+            - "baggage"
+
+processors:
+  # Stamp the channel. A report cannot set this itself: it is set by which pipeline (and
+  # therefore which receiver/channel) carried it.
+  resource/inside:
+    attributes:
+      - { key: report.entry, value: inside, action: upsert }
+  resource/public:
+    attributes:
+      - { key: report.entry, value: public, action: upsert }
+  batch: {}
+
+exporters:
+  # The signals the scorer reads. One OTLP-JSON object per line.
+  file/metrics:
+    path: "${env:RECORDINGS_DIR}/metrics.json"
+  file/traces:
+    path: "${env:RECORDINGS_DIR}/traces.json"
+  file/logs:
+    path: "${env:RECORDINGS_DIR}/logs.json"
+  # Forward public telemetry on to the demo's real collector so the shop loses nothing.
+  otlp/demo:
+    endpoint: "${env:DEMO_COLLECTOR_ENDPOINT}"
+    tls:
+      insecure: true
+
+service:
+  telemetry:
+    metrics: { level: none }
+  pipelines:
+    # inside: broker lag -> tag inside -> file
+    metrics/inside:
+      receivers: [kafkametrics]
+      processors: [resource/inside, batch]
+      exporters: [file/metrics]
+    # public: browser/other reports -> tag public -> file, and on to the shop
+    metrics/public:
+      receivers: [otlp/public]
+      processors: [resource/public, batch]
+      exporters: [file/metrics, otlp/demo]
+    traces/public:
+      receivers: [otlp/public]
+      processors: [resource/public, batch]
+      exporters: [file/traces, otlp/demo]
+    logs/public:
+      receivers: [otlp/public]
+      processors: [resource/public, batch]
+      exporters: [file/logs, otlp/demo]
