@@ -141,7 +141,6 @@ class Costs(unittest.TestCase):
     def test_a_backlog_that_never_clears(self):
         c = costs.costs(rec([0] + [9000] * 5, RISING[:6]), {"policy": "never", "decisions": []})
         self.assertIsNone(c["cleared_at"])
-        self.assertTrue(c["still_waiting_at_end"])
         self.assertEqual((c["action"], c["extra_worker_seconds"]), ("none", 0.0))
 
     def test_only_the_common_window_counts(self):
@@ -151,9 +150,6 @@ class Costs(unittest.TestCase):
             d.t -= 60.0
         self.assertLessEqual(costs.seconds_long(r), 310.0)
 
-    def test_worst_wait(self):
-        # 100 messages arrive at t=10 and are done by t=30: that one waited 20 s.
-        self.assertEqual(costs.worst_wait(rec([0, 100, 50, 0], [0, 0, 50, 100])), (20.0, False))
 
 
 class MayItCount(unittest.TestCase):
@@ -183,9 +179,13 @@ class Outcomes(unittest.TestCase):
 
 class Scripts(unittest.TestCase):
     def test_every_run_puts_the_fault_settings_back_first(self):
+        folder = os.path.join(HERE, "..", "scripts")
+        text = open(os.path.join(folder, "common.sh")).read()
+        self.assertLess(text.index("checkout -q -- src/flagd"), text.index(" up -d "))
         for name in ("run_live.sh", "run_clicks_live.sh"):
-            text = open(os.path.join(HERE, "..", "scripts", name)).read()
-            self.assertLess(text.index("checkout -q -- src/flagd"), text.index(" up -d "), name)
+            text = open(os.path.join(folder, name)).read()
+            self.assertIn("\nstart_shop", text)
+            self.assertNotIn(" up -d --remove-orphans", text)
 
 
 if __name__ == "__main__":

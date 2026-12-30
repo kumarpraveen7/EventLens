@@ -22,6 +22,7 @@ by the channel it arrived on.
 
 import argparse
 import json
+import random
 import time
 import urllib.request
 import uuid
@@ -72,13 +73,23 @@ def main():
     ap.add_argument("--value", type=float, default=60000, help="fake lag (msgs) or INP (ms)")
     ap.add_argument("--duration", type=float, default=70, help="seconds to keep sending")
     ap.add_argument("--interval", type=float, default=5, help="seconds between reports")
+    ap.add_argument("--shape", help="shape.json from ../otel-shop-live/live/shape.py: makes latency fakes copy real spread/rate")
     a = ap.parse_args()
 
     path = "/v1/metrics" if a.mode == "lag" else "/v1/logs"
+    shape = None
+    if a.shape:
+        shape = json.load(open(a.shape))
+        a.interval = 1.0 / max(shape["per_sec"], 0.1)
     end = time.time() + a.duration
     n = 0
     while time.time() < end:
-        body = forged_lag(a.group, a.value) if a.mode == "lag" else forged_latency(a.value)
+        if a.mode == "lag":
+            body = forged_lag(a.group, a.value)
+        elif shape:
+            body = forged_latency(random.choice(shape["ms"]))
+        else:
+            body = forged_latency(a.value)
         try:
             _post(a.base + path, body)
             n += 1

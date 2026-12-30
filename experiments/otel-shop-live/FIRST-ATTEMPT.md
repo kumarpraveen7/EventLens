@@ -15,7 +15,7 @@
    moment could count as three readings in a row, and one short part could hide three long
    ones.
 
-An outside reviewer found the second and third and measured the first; the fourth came up
+An AI-written review found the second and third and measured the first; the fourth came up
 while checking the review. The ten measured runs in `../otel-shop` have none of these: they
 put the settings back before each run, and their queue has one part.
 

@@ -64,23 +64,6 @@ def cleared_at(rec):
     return None if longs[-1] == len(xs) - 1 else round(xs[longs[-1] + 1].t, 1)
 
 
-def worst_wait(rec):
-    """(longest time a message waited to be handled, was it still waiting at the end).
-
-    A message that arrived by time t is handled once Kafka's committed count reaches the
-    count of all messages that had arrived by t.
-    """
-    wait = {o.t: o.value for o in _inside(rec)}
-    rows = [(r.t, r.done, r.done + wait[r.t]) for r in rec.record if r.t in wait]
-    worst, open_end = 0.0, False
-    for i, (t, _, arrived) in enumerate(rows):
-        end = next((u for u, done, _ in rows[i:] if done >= arrived), None)
-        d = (rows[-1][0] if end is None else end) - t
-        if d > worst:
-            worst, open_end = d, end is None
-    return round(worst, 1), open_end
-
-
 def rates(rec, a, b):
     """(arriving, handled) messages per second between the readings nearest a and b."""
     wait = {o.t: o.value for o in _inside(rec)}
@@ -107,7 +90,6 @@ def extra_worker_seconds(log) -> float:
 
 def costs(rec: Recording, log: dict) -> dict:
     d, xs = first_decision(log), _inside(rec)
-    wait, still = worst_wait(rec)
     arriving, handled = rates(rec, 60.0, WINDOW_S)
     return {
         "policy": log.get("policy", ""),
@@ -115,8 +97,6 @@ def costs(rec: Recording, log: dict) -> dict:
         "end_waiting": round(xs[-1].value) if xs else "",
         "seconds_long": seconds_long(rec),
         "cleared_at": cleared_at(rec),
-        "worst_wait_s": wait,
-        "still_waiting_at_end": still,
         "arriving_per_s": arriving,
         "handled_per_s": handled,
         "action": d["action"] if d else "none",

@@ -12,7 +12,6 @@ import csv
 import glob
 import json
 import os
-import statistics
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
