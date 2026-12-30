@@ -6,6 +6,7 @@ on:
   # A run starts only when run-config.json changes, so editing code never launches the
   # ~160-case matrix by accident. run-config.json holds the matrix and strength.
   push:
+    branches-ignore: [main]          # merging must not start the runs again
     paths:
       - "experiments/otel-shop-live/run-config.json"
   workflow_dispatch: {}

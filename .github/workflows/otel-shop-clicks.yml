@@ -4,6 +4,7 @@ name: otel-shop-clicks
 
 on:
   push:
+    branches-ignore: [main]          # merging must not start the runs again
     paths:
       - "experiments/otel-shop-live/run-config-clicks.json"
   workflow_dispatch: {}
